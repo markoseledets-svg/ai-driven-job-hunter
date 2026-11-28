@@ -37,5 +37,10 @@ class Settings(BaseSettings):
     max_ai_jobs_per_run: int = 30
     ai_batch_size: int = 8
 
+    # tg bot
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    max_notifications_per_run: int = 20
+
 
 settings = Settings()

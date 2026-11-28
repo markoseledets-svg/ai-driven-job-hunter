@@ -6,26 +6,19 @@ import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-from tenacity import (
-    AsyncRetrying,
-    retry_if_exception,
-    stop_after_attempt,
-    wait_exponential,
-)
 from uuid6 import UUID
 
 from job_hunter.ai.prompts import build_batch_user_prompt, build_system_prompt
 from job_hunter.ai.schemas import BatchResponse, ScoredVacancy, ScoringResult
+from job_hunter.core.retry import DEFAULT_RETRYABLE_STATUS_CODES, async_retry
 from job_hunter.db.models import CalibrationExample, Vacancy
 
 logger = logging.getLogger(__name__)
 
-_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
-
 
 def _is_retryable_error(exc: BaseException) -> bool:
     if isinstance(exc, APIError):
-        return exc.code in _RETRYABLE_STATUS_CODES
+        return exc.code in DEFAULT_RETRYABLE_STATUS_CODES
     return isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError))
 
 
@@ -96,39 +89,34 @@ class GeminiScorer:
         sys_prompt: str,
         content: str,
     ) -> tuple[BatchResponse, int]:
-        async for attempt in AsyncRetrying(
-            retry=retry_if_exception(_is_retryable_error),
-            stop=stop_after_attempt(self._max_retries),
-            wait=wait_exponential(
-                multiplier=self._base_delay,
-                min=self._base_delay,
-                max=15,
-            ),
-            reraise=True,
-        ):
-            with attempt:
-                response = await client.aio.models.generate_content(
-                    model=self._model,
-                    contents=content,
-                    config=types.GenerateContentConfig(
-                        system_instruction=sys_prompt,
-                        response_mime_type="application/json",
-                        response_schema=BatchResponse,
-                        temperature=0.1,
-                    ),
-                )
-                if isinstance(response.parsed, BatchResponse):
-                    result = response.parsed
-                elif response.text:
-                    result = BatchResponse.model_validate_json(response.text)
-                else:
-                    raise ValueError("Gemini returned an empty response")
+        async def _call() -> tuple[BatchResponse, int]:
+            response = await client.aio.models.generate_content(
+                model=self._model,
+                contents=content,
+                config=types.GenerateContentConfig(
+                    system_instruction=sys_prompt,
+                    response_mime_type="application/json",
+                    response_schema=BatchResponse,
+                    temperature=0.1,
+                ),
+            )
+            if isinstance(response.parsed, BatchResponse):
+                result = response.parsed
+            elif response.text:
+                result = BatchResponse.model_validate_json(response.text)
+            else:
+                raise ValueError("Gemini returned an empty response")
 
-                usage = response.usage_metadata
-                tokens_spent = (usage.total_token_count or 0) if usage is not None else 0
-                return result, tokens_spent
+            usage = response.usage_metadata
+            tokens_spent = (usage.total_token_count or 0) if usage is not None else 0
+            return result, tokens_spent
 
-        raise RuntimeError("Unreachable")
+        return await async_retry(
+            _call,
+            is_retryable=_is_retryable_error,
+            max_retries=self._max_retries,
+            base_delay=self._base_delay,
+        )
 
     async def score_vacancies(
         self,
