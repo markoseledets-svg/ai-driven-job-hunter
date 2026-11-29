@@ -1,19 +1,31 @@
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
 import pytest
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import text
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
+from job_hunter.db.base import Base
+from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
+from tests.factories.db_factories import (
+    build_calibration_example,
+    build_candidate_profile,
+    build_vacancy,
+)
 from tests.factories.vacancy_factory import RawVacancyFactory
+from tests.fakes import FakeSession
 
-
-class FakeSession:
-    def __init__(self) -> None:
-        self.committed = False
-
-    async def commit(self) -> None:
-        self.committed = True
+_schema_initialized = False
 
 
 @pytest.fixture
@@ -27,6 +39,21 @@ def make_raw_vacancy() -> Callable[..., RawVacancy]:
         return RawVacancyFactory.build(**overrides)
 
     return _factory
+
+
+@pytest.fixture
+def make_vacancy() -> Callable[..., Vacancy]:
+    return build_vacancy
+
+
+@pytest.fixture
+def make_calibration_example() -> Callable[..., CalibrationExample]:
+    return build_calibration_example
+
+
+@pytest.fixture
+def make_candidate_profile() -> Callable[..., CandidateProfile]:
+    return build_candidate_profile
 
 
 @pytest.fixture
@@ -45,3 +72,70 @@ def mock_http_client() -> Callable[..., httpx.AsyncClient]:
         return httpx.AsyncClient(transport=httpx.MockTransport(_handler))
 
     return _factory
+
+
+class _TestDbSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    test_db_url: str | None = None
+
+
+@pytest.fixture(scope="session")
+def test_db_url() -> str:
+    raw_url = _TestDbSettings().test_db_url
+    if not raw_url:
+        pytest.skip("TEST_DB_URL is not set; skipping PostgreSQL integration tests")
+
+    parsed = make_url(raw_url)
+    db_name = parsed.database or ""
+    if "test" not in db_name.lower():
+        pytest.fail(
+            f"Refusing to run integration tests against non-test database {db_name!r}; "
+            "database name in TEST_DB_URL must contain 'test'."
+        )
+    return raw_url
+
+
+@pytest.fixture
+async def db_engine(test_db_url: str) -> AsyncIterator[AsyncEngine]:
+    global _schema_initialized
+
+    engine = create_async_engine(
+        test_db_url,
+        poolclass=NullPool,
+        connect_args={"statement_cache_size": 0},
+    )
+    if not _schema_initialized:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+        _schema_initialized = True
+
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+def db_session_factory(db_engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(db_engine, expire_on_commit=False)
+
+
+@pytest.fixture
+async def db_session(
+    db_engine: AsyncEngine,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    async with db_session_factory() as session:
+        try:
+            yield session
+        finally:
+            await session.close()
+            async with db_engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "TRUNCATE TABLE "
+                        "vacancy, pipeline_run, calibration_example, candidate_profile "
+                        "CASCADE"
+                    )
+                )

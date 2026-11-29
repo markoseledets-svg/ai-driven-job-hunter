@@ -1,102 +1,45 @@
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, cast
 
 import pytest
 from google import genai
 from google.genai.errors import APIError
-from uuid6 import uuid7
 
 from job_hunter.ai.gemini_client import GeminiScorer
 from job_hunter.ai.schemas import BatchResponse, VacancyRatingOutput
-from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import CalibrationExample, Vacancy
+from tests.fakes import FakeGenaiClient, FakeGenaiResponse, FakeUsage
 
 
-@dataclass
-class _FakeUsage:
-    total_token_count: int | None
-
-
-@dataclass
-class _FakeResponse:
-    parsed: BatchResponse | None = None
-    text: str | None = None
-    usage_metadata: _FakeUsage | None = None
-
-
-class _FakeModels:
-    def __init__(self, handler: Callable[[int, str], _FakeResponse]) -> None:
-        self._handler = handler
-        self.calls = 0
-
-    async def generate_content(
-        self,
-        *,
-        model: str,
-        contents: str,
-        config: object,
-    ) -> _FakeResponse:
-        self.calls += 1
-        return self._handler(self.calls, contents)
-
-
-class _FakeAio:
-    def __init__(self, handler: Callable[[int, str], _FakeResponse]) -> None:
-        self.models = _FakeModels(handler)
-
-
-class _FakeGenaiClient:
-    def __init__(self, handler: Callable[[int, str], _FakeResponse]) -> None:
-        self.aio = _FakeAio(handler)
-
-
-def _make_vacancy(idx: int) -> Vacancy:
-    return Vacancy(
-        id=uuid7(),
-        source="dou_rss",
-        canonical_url=f"https://jobs.dou.ua/vacancies/{idx}",
-        dedup_hash=f"hash-{idx}",
-        title=f"Python Engineer {idx}",
-        company="Unknown",
-        description_raw=f"Role {idx} description at CloudCorp.",
-        partial_data=False,
-        status=VacancyStatus.NEW,
-    )
-
-
-def _make_calibration() -> list[CalibrationExample]:
-    return [
-        CalibrationExample(
-            title="Junior Python Dev",
-            description_snippet="FastAPI and PostgreSQL.",
-            expected_score=85,
-            rationale="Strong fit.",
-            is_active=True,
-        )
-    ]
-
-
-async def test_score_vacancies_returns_empty_without_client_or_vacancies() -> None:
+async def test_score_vacancies_returns_empty_without_client_or_vacancies(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    calibrations = [make_calibration_example()]
     scorer_no_client = GeminiScorer(client=None, api_key=None)
-    res1 = await scorer_no_client.score_vacancies([_make_vacancy(1)], _make_calibration(), "CV")
+    res1 = await scorer_no_client.score_vacancies([make_vacancy()], calibrations, "CV")
     assert res1.scored == []
     assert res1.total_tokens == 0
     assert res1.failed_ids == []
 
-    fake_client = _FakeGenaiClient(lambda call, contents: _FakeResponse())
+    fake_client = FakeGenaiClient(lambda call, contents: FakeGenaiResponse())
     scorer_empty = GeminiScorer(client=cast(genai.Client, fake_client), base_delay=0.0)
-    res2 = await scorer_empty.score_vacancies([], _make_calibration(), "CV")
+    res2 = await scorer_empty.score_vacancies([], calibrations, "CV")
     assert res2.scored == []
     assert fake_client.aio.models.calls == 0
 
 
-async def test_score_vacancies_batches_maps_ids_enrichment_and_tokens() -> None:
-    v1, v2, v3 = _make_vacancy(1), _make_vacancy(2), _make_vacancy(3)
+async def test_score_vacancies_batches_maps_ids_enrichment_and_tokens(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    v1 = make_vacancy(company="Unknown")
+    v2 = make_vacancy(company="Unknown")
+    v3 = make_vacancy(company="Unknown")
 
-    def _handler(call: int, contents: str) -> _FakeResponse:
+    def _handler(call: int, contents: str) -> FakeGenaiResponse:
         if call == 1:
-            return _FakeResponse(
+            return FakeGenaiResponse(
                 parsed=BatchResponse(
                     ratings=[
                         VacancyRatingOutput(
@@ -117,9 +60,9 @@ async def test_score_vacancies_batches_maps_ids_enrichment_and_tokens() -> None:
                         ),
                     ]
                 ),
-                usage_metadata=_FakeUsage(total_token_count=120),
+                usage_metadata=FakeUsage(total_token_count=120),
             )
-        return _FakeResponse(
+        return FakeGenaiResponse(
             text=BatchResponse(
                 ratings=[
                     VacancyRatingOutput(
@@ -129,17 +72,17 @@ async def test_score_vacancies_batches_maps_ids_enrichment_and_tokens() -> None:
                     )
                 ]
             ).model_dump_json(),
-            usage_metadata=_FakeUsage(total_token_count=80),
+            usage_metadata=FakeUsage(total_token_count=80),
         )
 
-    fake_client = _FakeGenaiClient(_handler)
+    fake_client = FakeGenaiClient(_handler)
     scorer = GeminiScorer(
         client=cast(genai.Client, fake_client),
         batch_size=2,
         base_delay=0.0,
     )
 
-    result = await scorer.score_vacancies([v1, v2, v3], _make_calibration(), "Python CV")
+    result = await scorer.score_vacancies([v1, v2, v3], [make_calibration_example()], "Python CV")
 
     assert fake_client.aio.models.calls == 2
     assert result.total_tokens == 200
@@ -149,27 +92,30 @@ async def test_score_vacancies_batches_maps_ids_enrichment_and_tokens() -> None:
     assert result.scored[0].detected_location == "Remote"
 
 
-async def test_score_vacancies_retries_on_retryable_api_error() -> None:
-    v1 = _make_vacancy(1)
+async def test_score_vacancies_retries_on_retryable_api_error(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    v1 = make_vacancy()
 
-    def _handler(call: int, contents: str) -> _FakeResponse:
+    def _handler(call: int, contents: str) -> FakeGenaiResponse:
         if call == 1:
             raise APIError(429, {"error": {"message": "Rate limit"}})
-        return _FakeResponse(
+        return FakeGenaiResponse(
             parsed=BatchResponse(
                 ratings=[VacancyRatingOutput(batch_index=1, score=82, summary="Good fit.")]
             ),
-            usage_metadata=_FakeUsage(total_token_count=50),
+            usage_metadata=FakeUsage(total_token_count=50),
         )
 
-    fake_client = _FakeGenaiClient(_handler)
+    fake_client = FakeGenaiClient(_handler)
     scorer = GeminiScorer(
         client=cast(genai.Client, fake_client),
         max_retries=3,
         base_delay=0.0,
     )
 
-    result = await scorer.score_vacancies([v1], _make_calibration(), "Python CV")
+    result = await scorer.score_vacancies([v1], [make_calibration_example()], "Python CV")
 
     assert fake_client.aio.models.calls == 2
     assert len(result.scored) == 1
@@ -178,20 +124,23 @@ async def test_score_vacancies_retries_on_retryable_api_error() -> None:
     assert result.total_tokens == 50
 
 
-async def test_score_vacancies_does_not_retry_on_400_and_isolates_failed_batch() -> None:
-    v1, v2 = _make_vacancy(1), _make_vacancy(2)
+async def test_score_vacancies_does_not_retry_on_400_and_isolates_failed_batch(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    v1, v2 = make_vacancy(), make_vacancy()
 
-    def _handler(call: int, contents: str) -> _FakeResponse:
+    def _handler(call: int, contents: str) -> FakeGenaiResponse:
         if call == 1:
             raise APIError(400, {"error": {"message": "Bad request"}})
-        return _FakeResponse(
+        return FakeGenaiResponse(
             parsed=BatchResponse(
                 ratings=[VacancyRatingOutput(batch_index=1, score=77, summary="Match.")]
             ),
-            usage_metadata=_FakeUsage(total_token_count=60),
+            usage_metadata=FakeUsage(total_token_count=60),
         )
 
-    fake_client = _FakeGenaiClient(_handler)
+    fake_client = FakeGenaiClient(_handler)
     scorer = GeminiScorer(
         client=cast(genai.Client, fake_client),
         batch_size=1,
@@ -199,7 +148,7 @@ async def test_score_vacancies_does_not_retry_on_400_and_isolates_failed_batch()
         base_delay=0.0,
     )
 
-    result = await scorer.score_vacancies([v1, v2], _make_calibration(), "Python CV")
+    result = await scorer.score_vacancies([v1, v2], [make_calibration_example()], "Python CV")
 
     assert fake_client.aio.models.calls == 2
     assert result.failed_ids == [v1.id]
@@ -207,11 +156,14 @@ async def test_score_vacancies_does_not_retry_on_400_and_isolates_failed_batch()
     assert result.total_tokens == 60
 
 
-async def test_score_vacancies_tracks_missing_and_unknown_indices() -> None:
-    v1, v2 = _make_vacancy(1), _make_vacancy(2)
+async def test_score_vacancies_tracks_missing_and_unknown_indices(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    v1, v2 = make_vacancy(), make_vacancy()
 
-    def _handler(call: int, contents: str) -> _FakeResponse:
-        return _FakeResponse(
+    def _handler(call: int, contents: str) -> FakeGenaiResponse:
+        return FakeGenaiResponse(
             parsed=BatchResponse(
                 ratings=[
                     VacancyRatingOutput(batch_index=1, score=85, summary="Strong fit."),
@@ -221,14 +173,14 @@ async def test_score_vacancies_tracks_missing_and_unknown_indices() -> None:
             usage_metadata=None,
         )
 
-    fake_client = _FakeGenaiClient(_handler)
+    fake_client = FakeGenaiClient(_handler)
     scorer = GeminiScorer(
         client=cast(genai.Client, fake_client),
         batch_size=5,
         base_delay=0.0,
     )
 
-    result = await scorer.score_vacancies([v1, v2], _make_calibration(), "Python CV")
+    result = await scorer.score_vacancies([v1, v2], [make_calibration_example()], "Python CV")
 
     assert [item.vacancy_id for item in result.scored] == [v1.id]
     assert result.failed_ids == [v2.id]
@@ -237,9 +189,9 @@ async def test_score_vacancies_tracks_missing_and_unknown_indices() -> None:
 
 async def test_init_uses_vertexai_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
-    fake_client = _FakeGenaiClient(lambda call, contents: _FakeResponse())
+    fake_client = FakeGenaiClient(lambda call, contents: FakeGenaiResponse())
 
-    def _fake_client_ctor(**kwargs: Any) -> _FakeGenaiClient:
+    def _fake_client_ctor(**kwargs: Any) -> FakeGenaiClient:
         calls.append(kwargs)
         return fake_client
 
@@ -252,17 +204,19 @@ async def test_init_uses_vertexai_when_flag_enabled(monkeypatch: pytest.MonkeyPa
 
 async def test_init_disables_client_when_vertexai_enabled_without_project(
     monkeypatch: pytest.MonkeyPatch,
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    def _fake_client_ctor(**kwargs: Any) -> _FakeGenaiClient:
+    def _fake_client_ctor(**kwargs: Any) -> FakeGenaiClient:
         calls.append(kwargs)
-        return _FakeGenaiClient(lambda call, contents: _FakeResponse())
+        return FakeGenaiClient(lambda call, contents: FakeGenaiResponse())
 
     monkeypatch.setattr("job_hunter.ai.gemini_client.genai.Client", _fake_client_ctor)
 
     scorer = GeminiScorer(api_key="key", use_vertexai=True, gcp_project=None)
-    result = await scorer.score_vacancies([_make_vacancy(1)], _make_calibration(), "CV")
+    result = await scorer.score_vacancies([make_vacancy()], [make_calibration_example()], "CV")
 
     assert calls == []
     assert result.scored == []
@@ -272,9 +226,9 @@ async def test_init_disables_client_when_vertexai_enabled_without_project(
 
 async def test_init_uses_api_key_when_vertexai_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
-    fake_client = _FakeGenaiClient(lambda call, contents: _FakeResponse())
+    fake_client = FakeGenaiClient(lambda call, contents: FakeGenaiResponse())
 
-    def _fake_client_ctor(**kwargs: Any) -> _FakeGenaiClient:
+    def _fake_client_ctor(**kwargs: Any) -> FakeGenaiClient:
         calls.append(kwargs)
         return fake_client
 
@@ -289,9 +243,9 @@ async def test_init_falls_back_to_vertexai_when_api_key_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []
-    fake_client = _FakeGenaiClient(lambda call, contents: _FakeResponse())
+    fake_client = FakeGenaiClient(lambda call, contents: FakeGenaiResponse())
 
-    def _fake_client_ctor(**kwargs: Any) -> _FakeGenaiClient:
+    def _fake_client_ctor(**kwargs: Any) -> FakeGenaiClient:
         calls.append(kwargs)
         return fake_client
 
