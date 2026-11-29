@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from polyfactory import Use
 from uuid6 import uuid7
 
@@ -24,3 +26,4 @@ class RawVacancyFactory(BaseModelFactory[RawVacancy]):
     salary_raw = "$1500-$2500"
     description_raw = "Python, FastAPI, SQLAlchemy, PostgreSQL, Docker."
     partial_data = False
+    fetched_at = Use(lambda: datetime.now(UTC))

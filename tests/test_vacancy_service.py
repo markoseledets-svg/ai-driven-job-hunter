@@ -8,7 +8,7 @@ from job_hunter.db.models import Vacancy
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.vacancy_service import VacancyService
-from tests.conftest import FakeSession
+from tests.fakes import FakeSession
 
 
 class _FakeVacancyRepository:

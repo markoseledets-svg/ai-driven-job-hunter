@@ -18,28 +18,7 @@ from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.pipeline_service import PipelineService
 from job_hunter.services.vacancy_service import VacancyService
 from job_hunter.sources.base import BaseJobSource
-from tests.conftest import FakeSession
-
-
-class _FakeSource(BaseJobSource):
-    def __init__(
-        self,
-        name: str,
-        items: list[RawVacancy] | None = None,
-        error: Exception | None = None,
-    ) -> None:
-        self._name = name
-        self._items = items or []
-        self._error = error
-
-    @property
-    def source_name(self) -> str:
-        return self._name
-
-    async def fetch(self) -> list[RawVacancy]:
-        if self._error is not None:
-            raise self._error
-        return list(self._items)
+from tests.fakes import FakeSession, FakeSource
 
 
 class _FakePipelineRepo:
@@ -108,7 +87,7 @@ class _FakeVacancyRepo:
 
     async def add_many(self, entities: Sequence[Vacancy]) -> list[Vacancy]:
         for entity in entities:
-            if entity.id is None:
+            if getattr(entity, "id", None) is None:
                 entity.id = uuid7()
         self.stored.extend(entities)
         return list(entities)
@@ -213,19 +192,6 @@ class _FakeGeminiScorer:
         return ScoringResult(scored=scored, total_tokens=self._tokens, failed_ids=[])
 
 
-def _make_profile() -> CandidateProfile:
-    return CandidateProfile(
-        id=uuid7(),
-        resume_text="Junior Python Developer: FastAPI, PostgreSQL, Docker.",
-        prefilter_config={
-            "excluded_title_keywords": ["senior", "java"],
-            "required_any_keywords": ["python", "fastapi"],
-            "allowed_languages": ["en", "uk"],
-        },
-        min_notify_score=75,
-    )
-
-
 def _build_service(
     *,
     session: FakeSession,
@@ -255,6 +221,7 @@ def _build_service(
 async def test_pipeline_run_happy_path(
     fake_session: FakeSession,
     make_raw_vacancy: Callable[..., RawVacancy],
+    make_candidate_profile: Callable[..., CandidateProfile],
 ) -> None:
     vac_good = make_raw_vacancy(
         title="Junior Python Backend",
@@ -279,10 +246,10 @@ async def test_pipeline_run_happy_path(
     service, vacancy_repo, sender = _build_service(
         session=fake_session,
         sources=[
-            _FakeSource("dou_rss", [vac_good, vac_filtered]),
-            _FakeSource("djini_rss", [vac_dup]),
+            FakeSource("dou_rss", [vac_good, vac_filtered]),
+            FakeSource("djini_rss", [vac_dup]),
         ],
-        profile=_make_profile(),
+        profile=make_candidate_profile(),
         scorer=scorer,
     )
 
@@ -309,16 +276,17 @@ async def test_pipeline_run_happy_path(
 async def test_pipeline_run_isolates_failing_source(
     fake_session: FakeSession,
     make_raw_vacancy: Callable[..., RawVacancy],
+    make_candidate_profile: Callable[..., CandidateProfile],
 ) -> None:
     vac = make_raw_vacancy(title="Python FastAPI Dev", company="CloudCo")
     scorer = _FakeGeminiScorer(score=81, tokens=90)
     service, _, _ = _build_service(
         session=fake_session,
         sources=[
-            _FakeSource("dou_rss", error=RuntimeError("DNS timeout")),
-            _FakeSource("djini_rss", [vac]),
+            FakeSource("dou_rss", error=RuntimeError("DNS timeout")),
+            FakeSource("djini_rss", [vac]),
         ],
-        profile=_make_profile(),
+        profile=make_candidate_profile(),
         scorer=scorer,
     )
 
@@ -339,7 +307,7 @@ async def test_pipeline_run_fails_without_candidate_profile(
     scorer = _FakeGeminiScorer()
     service, _, sender = _build_service(
         session=fake_session,
-        sources=[_FakeSource("dou_rss", [make_raw_vacancy(title="Python Dev")])],
+        sources=[FakeSource("dou_rss", [make_raw_vacancy(title="Python Dev")])],
         profile=None,
         scorer=scorer,
     )
@@ -356,13 +324,14 @@ async def test_pipeline_run_fails_without_candidate_profile(
 async def test_pipeline_run_marks_failed_when_all_ai_scoring_fails(
     fake_session: FakeSession,
     make_raw_vacancy: Callable[..., RawVacancy],
+    make_candidate_profile: Callable[..., CandidateProfile],
 ) -> None:
     vac = make_raw_vacancy(title="Python FastAPI Dev", company="CloudCo")
     scorer = _FakeGeminiScorer(fail_all=True)
     service, vacancy_repo, sender = _build_service(
         session=fake_session,
-        sources=[_FakeSource("dou_rss", [vac])],
-        profile=_make_profile(),
+        sources=[FakeSource("dou_rss", [vac])],
+        profile=make_candidate_profile(),
         scorer=scorer,
     )
 
@@ -380,13 +349,14 @@ async def test_pipeline_run_marks_failed_when_all_ai_scoring_fails(
 async def test_pipeline_run_skips_notifications_below_min_score(
     fake_session: FakeSession,
     make_raw_vacancy: Callable[..., RawVacancy],
+    make_candidate_profile: Callable[..., CandidateProfile],
 ) -> None:
     vac = make_raw_vacancy(title="Python FastAPI Dev", company="CloudCo")
     scorer = _FakeGeminiScorer(score=60, tokens=80)
     service, vacancy_repo, sender = _build_service(
         session=fake_session,
-        sources=[_FakeSource("dou_rss", [vac])],
-        profile=_make_profile(),
+        sources=[FakeSource("dou_rss", [vac])],
+        profile=make_candidate_profile(),
         scorer=scorer,
     )
 
@@ -402,6 +372,7 @@ async def test_pipeline_run_skips_notifications_below_min_score(
 async def test_pipeline_run_records_partial_error_on_telegram_failure(
     fake_session: FakeSession,
     make_raw_vacancy: Callable[..., RawVacancy],
+    make_candidate_profile: Callable[..., CandidateProfile],
 ) -> None:
     vac1 = make_raw_vacancy(
         title="Python Backend 1",
@@ -419,8 +390,8 @@ async def test_pipeline_run_records_partial_error_on_telegram_failure(
     sender = _FakeTelegramSender(fail_first=True)
     service, vacancy_repo, _ = _build_service(
         session=fake_session,
-        sources=[_FakeSource("dou_rss", [vac1, vac2])],
-        profile=_make_profile(),
+        sources=[FakeSource("dou_rss", [vac1, vac2])],
+        profile=make_candidate_profile(),
         scorer=scorer,
         telegram_sender=sender,
     )

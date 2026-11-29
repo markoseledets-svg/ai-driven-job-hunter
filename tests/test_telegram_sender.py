@@ -1,11 +1,11 @@
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
 from tenacity import AsyncRetrying, Future, RetryCallState
-from uuid6 import uuid7
 
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import Vacancy
@@ -16,43 +16,33 @@ from job_hunter.notifications.telegram_sender import (
     build_reply_markup,
     format_vacancy_message,
 )
+from tests.fakes import make_fake_bot_token
+
+_SCORED_DEFAULTS: dict[str, Any] = {
+    "status": VacancyStatus.SCORED,
+    "ai_score": 88,
+    "ai_summary": "Strong FastAPI and PostgreSQL fit.",
+    "matched_skills": ["Python", "FastAPI", "PostgreSQL"],
+    "missing_skills": ["Docker"],
+}
 
 
-def _fake_bot_value(label: str = "demo") -> str:
-    return f"test-{label}-{uuid7().hex[:8]}"
-
-
-def _make_vacancy(**overrides: Any) -> Vacancy:
-    defaults: dict[str, Any] = {
-        "id": uuid7(),
-        "source": "dou_rss",
-        "canonical_url": "https://jobs.dou.ua/vacancies/12345",
-        "dedup_hash": "hash-123",
-        "title": "Junior Python Backend Developer",
-        "company": "Cobalt Labs",
-        "location_or_remote": "Remote",
-        "salary_raw": "$1500-2000",
-        "description_raw": "Python FastAPI PostgreSQL",
-        "partial_data": False,
-        "status": VacancyStatus.SCORED,
-        "ai_score": 88,
-        "ai_summary": "Strong FastAPI and PostgreSQL fit.",
-        "matched_skills": ["Python", "FastAPI", "PostgreSQL"],
-        "missing_skills": ["Docker"],
-    }
-    defaults.update(overrides)
-    return Vacancy(**defaults)
-
-
-def test_format_vacancy_message_escapes_html_and_respects_length_limit() -> None:
-    vacancy = _make_vacancy(
-        title='Backend <C++ & "Python"> Dev',
-        company="R&D <Corp>",
-        location_or_remote="Remote <EU>",
-        salary_raw="$1k < $2k",
-        ai_summary="Experience with <script>alert(1)</script> & SQL. " + ("A" * 5000),
-        matched_skills=["C++", "Python & FastAPI"],
-        missing_skills=["K8s <prod>"],
+def test_format_vacancy_message_escapes_html_and_respects_length_limit(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
+    vacancy = make_vacancy(
+        **(
+            _SCORED_DEFAULTS
+            | {
+                "title": 'Backend <C++ & "Python"> Dev',
+                "company": "R&D <Corp>",
+                "location_or_remote": "Remote <EU>",
+                "salary_raw": "$1k < $2k",
+                "ai_summary": "Experience with <script>alert(1)</script> & SQL. " + ("A" * 5000),
+                "matched_skills": ["C++", "Python & FastAPI"],
+                "missing_skills": ["K8s <prod>"],
+            }
+        )
     )
 
     msg = format_vacancy_message(vacancy)
@@ -65,8 +55,10 @@ def test_format_vacancy_message_escapes_html_and_respects_length_limit() -> None
     assert msg.count("<b>") == msg.count("</b>")
 
 
-def test_format_vacancy_message_handles_missing_optional_fields() -> None:
-    vacancy = _make_vacancy(
+def test_format_vacancy_message_handles_missing_optional_fields(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
+    vacancy = make_vacancy(
         location_or_remote=None,
         salary_raw=None,
         ai_score=None,
@@ -83,8 +75,12 @@ def test_format_vacancy_message_handles_missing_optional_fields() -> None:
     assert "Missing" not in msg
 
 
-def test_build_reply_markup_includes_url_for_http_links_and_valid_callbacks() -> None:
-    v_http = _make_vacancy(canonical_url="https://jobs.dou.ua/vacancies/1")
+def test_build_reply_markup_includes_url_for_http_links_and_valid_callbacks(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
+    v_http = make_vacancy(
+        **(_SCORED_DEFAULTS | {"canonical_url": "https://jobs.dou.ua/vacancies/1"})
+    )
     markup_http = build_reply_markup(v_http)
     assert len(markup_http["inline_keyboard"]) == 2
     assert markup_http["inline_keyboard"][0][0]["url"] == "https://jobs.dou.ua/vacancies/1"
@@ -95,41 +91,44 @@ def test_build_reply_markup_includes_url_for_http_links_and_valid_callbacks() ->
     assert len(action_row[0]["callback_data"].encode("utf-8")) <= 64
     assert len(action_row[1]["callback_data"].encode("utf-8")) <= 64
 
-    v_non_http = _make_vacancy(canonical_url="ftp://example.com/job")
+    v_non_http = make_vacancy(**(_SCORED_DEFAULTS | {"canonical_url": "ftp://example.com/job"}))
     markup_non_http = build_reply_markup(v_non_http)
     assert len(markup_non_http["inline_keyboard"]) == 1
 
 
-async def test_send_vacancies_skips_when_unconfigured_or_empty() -> None:
-    called = False
+async def test_send_vacancies_skips_when_unconfigured_or_empty(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
+    requests: list[httpx.Request] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
+        requests.append(request)
         return httpx.Response(200, json={"ok": True})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
         unconfigured = TelegramAlertSender(client=client, bot_token=None, chat_id="123")
-        res1 = await unconfigured.send_vacancies([_make_vacancy()])
+        res1 = await unconfigured.send_vacancies([make_vacancy(**_SCORED_DEFAULTS)])
         assert res1.sent_ids == []
         assert res1.failed_ids == []
 
         configured = TelegramAlertSender(
             client=client,
-            bot_token=_fake_bot_value(),
+            bot_token=make_fake_bot_token(),
             chat_id="123",
         )
         res2 = await configured.send_vacancies([])
         assert res2.sent_ids == []
         assert res2.failed_ids == []
 
-    assert called is False
+    assert requests == []
 
 
-async def test_send_vacancies_posts_expected_payload_and_returns_sent_ids() -> None:
+async def test_send_vacancies_posts_expected_payload_and_returns_sent_ids(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
     requests: list[tuple[str, dict[str, Any]]] = []
-    v1 = _make_vacancy(title="Python Engineer 1")
-    bot_value = _fake_bot_value("payload")
+    v1 = make_vacancy(**(_SCORED_DEFAULTS | {"title": "Python Engineer 1"}))
+    bot_value = make_fake_bot_token("payload")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         requests.append((str(request.url), json.loads(request.content.decode("utf-8"))))
@@ -157,9 +156,11 @@ async def test_send_vacancies_posts_expected_payload_and_returns_sent_ids() -> N
     assert body["reply_markup"] == build_reply_markup(v1)
 
 
-async def test_send_vacancies_retries_on_429_and_503() -> None:
+async def test_send_vacancies_retries_on_429_and_503(
+    make_vacancy: Callable[..., Vacancy],
+) -> None:
     attempts = 0
-    v1 = _make_vacancy()
+    v1 = make_vacancy(**_SCORED_DEFAULTS)
 
     def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
@@ -180,7 +181,7 @@ async def test_send_vacancies_retries_on_429_and_503() -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
         sender = TelegramAlertSender(
             client=client,
-            bot_token=_fake_bot_value(),
+            bot_token=make_fake_bot_token(),
             chat_id="123",
             max_retries=3,
             base_delay=0.0,
@@ -195,14 +196,14 @@ async def test_send_vacancies_retries_on_429_and_503() -> None:
 
 def test_telegram_wait_honors_retry_after_and_clamps_to_max_delay() -> None:
     waiter = _TelegramWait(base_delay=1.0, max_delay=10.0)
-    fut: Future[Any] = Future(1)
+    fut = Future(1)
     fut.set_exception(_TelegramApiError(429, "Too Many Requests", retry_after=7.0))
     state = RetryCallState(retry_object=AsyncRetrying(), fn=None, args=(), kwargs={})
     state.outcome = fut
 
     assert waiter(state) == 7.0
 
-    fut_clamped: Future[Any] = Future(2)
+    fut_clamped = Future(2)
     fut_clamped.set_exception(_TelegramApiError(429, "Too Many Requests", retry_after=45.0))
     state.outcome = fut_clamped
     assert waiter(state) == 10.0
@@ -210,10 +211,13 @@ def test_telegram_wait_honors_retry_after_and_clamps_to_max_delay() -> None:
 
 async def test_send_vacancies_does_not_retry_400_and_never_logs_token(
     caplog: pytest.LogCaptureFixture,
+    make_vacancy: Callable[..., Vacancy],
 ) -> None:
     calls = 0
-    v1, v2, v3 = _make_vacancy(), _make_vacancy(), _make_vacancy()
-    bot_value = _fake_bot_value("secret")
+    v1 = make_vacancy(**_SCORED_DEFAULTS)
+    v2 = make_vacancy(**_SCORED_DEFAULTS)
+    v3 = make_vacancy(**_SCORED_DEFAULTS)
+    bot_value = make_fake_bot_token("secret")
 
     def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
