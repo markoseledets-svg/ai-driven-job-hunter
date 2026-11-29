@@ -1,0 +1,91 @@
+name: Job Hunter Worker
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      no_mark_seen:
+        description: "Read unread IMAP emails without marking them as Seen"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: job-hunter-worker
+  cancel-in-progress: false
+
+jobs:
+  run-worker:
+    name: Run Pipeline Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check worker schedule gate
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CRON_ENABLED_SECRET: ${{ secrets.WORKER_CRON_ENABLED }}
+          CRON_ENABLED_VAR: ${{ vars.WORKER_CRON_ENABLED }}
+        run: |
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] || [ "${CRON_ENABLED_SECRET}" = "true" ] || [ "${CRON_ENABLED_VAR}" = "true" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Scheduled worker is disabled. Set WORKER_CRON_ENABLED=true in Secrets or Variables to enable."
+          fi
+
+      - name: Checkout repository
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        if: steps.gate.outputs.should_run == 'true'
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install production dependencies
+        if: steps.gate.outputs.should_run == 'true'
+        run: uv sync --frozen --no-dev
+
+      - name: Authenticate to Google Cloud via OIDC
+        if: steps.gate.outputs.should_run == 'true'
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SA_EMAIL }}
+          create_credentials_file: true
+
+      - name: Run job-hunter worker
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          DB_URL: ${{ secrets.DB_URL }}
+          ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS || '[]' }}
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          USE_VERTEXAI: ${{ vars.USE_VERTEXAI || 'true' }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GCP_LOCATION: ${{ vars.GCP_LOCATION || 'global' }}
+          MODEL: ${{ vars.MODEL || 'gemini-4-hydrogen' }}
+          MAX_AI_JOBS_PER_RUN: ${{ vars.MAX_AI_JOBS_PER_RUN || '30' }}
+          AI_BATCH_SIZE: ${{ vars.AI_BATCH_SIZE || '8' }}
+          MAX_NOTIFICATIONS_PER_RUN: ${{ vars.MAX_NOTIFICATIONS_PER_RUN || '20' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOG_FORMAT: "json"
+          LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
+          NO_MARK_SEEN: ${{ inputs.no_mark_seen || false }}
+        run: |
+          if [ "${NO_MARK_SEEN}" = "true" ]; then
+            uv run python -m job_hunter.worker --no-mark-seen
+          else
+            uv run python -m job_hunter.worker
+          fi
