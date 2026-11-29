@@ -1,8 +1,9 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from uuid6 import UUID
 
 from job_hunter.ai.schemas import ScoredVacancy
 from job_hunter.db.enums import VacancyStatus
@@ -78,3 +79,34 @@ class VacancyRepository(BaseRepository[Vacancy]):
 
         await self._session.flush()
         return len(vacancies)
+
+    async def list_latest_scored_for_alert(self, min_score: int, limit: int) -> list[Vacancy]:
+        scoring_deadline = datetime.now(UTC) - timedelta(days=1)
+        stmt = (
+            select(Vacancy)
+            .where(
+                Vacancy.status == VacancyStatus.SCORED,
+                Vacancy.ai_score.is_not(None),
+                Vacancy.ai_score >= min_score,
+                Vacancy.scored_at > scoring_deadline,
+            )
+            .order_by(Vacancy.ai_score.desc())
+            .limit(limit)
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def mark_notified(self, vacancy_ids: Sequence[UUID]) -> int:
+        if not vacancy_ids:
+            return 0
+        stmt = (
+            update(Vacancy)
+            .where(
+                Vacancy.id.in_(vacancy_ids),
+                Vacancy.status == VacancyStatus.SCORED,
+            )
+            .values(status=VacancyStatus.NOTIFIED)
+            .returning(Vacancy.id)
+        )
+        result = await self._session.execute(stmt)
+        return len(result.scalars().all())

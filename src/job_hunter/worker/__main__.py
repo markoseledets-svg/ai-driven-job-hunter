@@ -12,6 +12,7 @@ from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.db.session import async_session_maker, engine
+from job_hunter.notifications.telegram_sender import TelegramAlertSender
 from job_hunter.services.pipeline_service import PipelineService
 from job_hunter.services.vacancy_service import VacancyService
 from job_hunter.sources.djini_rss import DjiniRssSource
@@ -41,6 +42,11 @@ async def run_worker(*, mark_seen: bool = True) -> int:
                 model=settings.model,
                 batch_size=settings.ai_batch_size,
             )
+            telegram_sender = TelegramAlertSender(
+                client=http_client,
+                bot_token=settings.telegram_bot_token,
+                chat_id=settings.telegram_chat_id,
+            )
 
             sources = [
                 DouRssSource(client=http_client),
@@ -65,7 +71,9 @@ async def run_worker(*, mark_seen: bool = True) -> int:
                 vacancy_repo=vacancy_repo,
                 vacancy_service=vacancy_service,
                 gemini_scorer=gemini_scorer,
+                telegram_sender=telegram_sender,
                 max_ai_jobs_per_run=settings.max_ai_jobs_per_run,
+                max_notifications_per_run=settings.max_notifications_per_run,
             )
             run = await pipeline.run()
             return 1 if run.status == "failed" else 0
