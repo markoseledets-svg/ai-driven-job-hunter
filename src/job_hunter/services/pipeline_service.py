@@ -12,6 +12,7 @@ from job_hunter.db.repo.calibration_repo import CalibrationRepository
 from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
+from job_hunter.notifications.telegram_sender import TelegramAlertSender
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.prefilter import Prefilter
 from job_hunter.services.vacancy_service import VacancyService
@@ -31,7 +32,9 @@ class PipelineService:
         vacancy_repo: VacancyRepository,
         vacancy_service: VacancyService,
         gemini_scorer: GeminiScorer,
+        telegram_sender: TelegramAlertSender,
         max_ai_jobs_per_run: int = 30,
+        max_notifications_per_run: int = 20,
     ) -> None:
         self._session = session
         self._sources = list(sources)
@@ -41,7 +44,9 @@ class PipelineService:
         self._vacancy_repo = vacancy_repo
         self._vacancy_service = vacancy_service
         self._gemini_scorer = gemini_scorer
+        self._telegram_sender = telegram_sender
         self._max_ai_jobs_per_run = max_ai_jobs_per_run
+        self._max_notifications_per_run = max_notifications_per_run
 
     async def _fetch_source(
         self,
@@ -63,9 +68,10 @@ class PipelineService:
 
         with bind_run_id(run_id=str(run.id)):
             logger.info(
-                "Pipeline run started (sources=%d, max_ai_jobs=%d)",
+                "Pipeline run started (sources=%d, max_ai_jobs=%d, max_notifications=%d)",
                 len(self._sources),
                 self._max_ai_jobs_per_run,
+                self._max_notifications_per_run,
             )
 
             profile = await self._profile_repo.get_profile()
@@ -126,6 +132,7 @@ class PipelineService:
                         scored=scoring_result.scored,
                         model_name=self._gemini_scorer.model_name,
                     )
+                    await self._session.commit()
 
                 if scoring_result.failed_ids:
                     logger.warning(
@@ -136,6 +143,35 @@ class PipelineService:
                     errors.append(f"AI scoring failed for {ai_failed_count} vacancies")
             else:
                 logger.info("No NEW vacancies pending AI scoring")
+
+            notified_count = 0
+            vacancies_to_notify = await self._vacancy_repo.list_latest_scored_for_alert(
+                min_score=profile.min_notify_score,
+                limit=self._max_notifications_per_run,
+            )
+            if vacancies_to_notify:
+                logger.info(
+                    "Sending %d SCORED vacancies for Telegram alerts (min_score=%d)",
+                    len(vacancies_to_notify),
+                    profile.min_notify_score,
+                )
+                notification_result = await self._telegram_sender.send_vacancies(
+                    vacancies_to_notify
+                )
+                if notification_result.sent_ids:
+                    notified_count = await self._vacancy_repo.mark_notified(
+                        notification_result.sent_ids
+                    )
+                if notification_result.failed_ids:
+                    failed_notify_count = len(notification_result.failed_ids)
+                    logger.warning(
+                        "Telegram delivery failed for %d/%d vacancies; keeping them SCORED",
+                        failed_notify_count,
+                        len(vacancies_to_notify),
+                    )
+                    errors.append(f"Telegram delivery failed for {failed_notify_count} vacancies")
+            else:
+                logger.info("No SCORED vacancies eligible for Telegram alerts")
 
             all_sources_failed = bool(self._sources) and successful_sources == 0
             all_ai_failed = bool(new_vacancies) and ai_scored_count == 0 and ai_failed_count > 0
@@ -155,7 +191,7 @@ class PipelineService:
                 deduped_count=deduped_count,
                 prefiltered_count=prefiltered_count,
                 ai_scored_count=ai_scored_count,
-                notified_count=0,
+                notified_count=notified_count,
                 estimated_tokens=estimated_tokens,
                 error_log=error_log,
             )
@@ -163,12 +199,13 @@ class PipelineService:
 
             logger.info(
                 "Pipeline run finished status=%s fetched=%d deduped=%d prefiltered=%d "
-                "ai_scored=%d tokens=%d errors=%d",
+                "ai_scored=%d notified=%d tokens=%d errors=%d",
                 status,
                 fetched_count,
                 deduped_count,
                 prefiltered_count,
                 ai_scored_count,
+                notified_count,
                 estimated_tokens,
                 len(errors),
             )
