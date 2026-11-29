@@ -1,9 +1,9 @@
-import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
 import pytest
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import (
@@ -74,9 +74,14 @@ def mock_http_client() -> Callable[..., httpx.AsyncClient]:
     return _factory
 
 
+class _TestDbSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    test_db_url: str | None = None
+
+
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
-    raw_url = os.getenv("TEST_DB_URL")
+    raw_url = _TestDbSettings().test_db_url
     if not raw_url:
         pytest.skip("TEST_DB_URL is not set; skipping PostgreSQL integration tests")
 

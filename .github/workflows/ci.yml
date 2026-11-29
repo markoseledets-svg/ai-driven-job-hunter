@@ -42,10 +42,48 @@ jobs:
         run: uv run mypy src
 
       - name: Run Pytest unit tests
-        run: uv run pytest
+        run: uv run pytest -m "not integration"
 
       - name: Run pip-audit dependency scan
         run: uv run pip-audit --skip-editable
+
+  integration-tests:
+    name: PostgreSQL Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: job_hunter_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d job_hunter_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen --dev
+
+      - name: Run PostgreSQL integration tests
+        env:
+          TEST_DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/job_hunter_test
+        run: uv run pytest -m integration -v
 
   sast-semgrep:
     name: Semgrep SAST
