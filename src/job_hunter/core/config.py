@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     gcp_project: str | None = None
     gcp_location: str = "global"
     model: str = "gemini-4-hydrogen"
+    ai_thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = "LOW"
     max_ai_jobs_per_run: int = 30
     ai_batch_size: int = 8
 

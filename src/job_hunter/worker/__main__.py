@@ -41,6 +41,7 @@ async def run_worker(*, mark_seen: bool = True) -> int:
                 gcp_location=settings.gcp_location,
                 model=settings.model,
                 batch_size=settings.ai_batch_size,
+                thinking_level=settings.ai_thinking_level,
             )
             telegram_sender = TelegramAlertSender(
                 client=http_client,
