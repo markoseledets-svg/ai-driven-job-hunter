@@ -2,7 +2,7 @@ name: Job Hunter Worker
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "23 7-20 * * *"
   workflow_dispatch:
     inputs:
       no_mark_seen:
@@ -75,6 +75,7 @@ jobs:
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
           GCP_LOCATION: ${{ vars.GCP_LOCATION || 'global' }}
           MODEL: ${{ vars.MODEL || 'gemini-4-hydrogen' }}
+          AI_THINKING_LEVEL: ${{ vars.AI_THINKING_LEVEL || 'LOW' }}
           MAX_AI_JOBS_PER_RUN: ${{ vars.MAX_AI_JOBS_PER_RUN || '30' }}
           AI_BATCH_SIZE: ${{ vars.AI_BATCH_SIZE || '8' }}
           MAX_NOTIFICATIONS_PER_RUN: ${{ vars.MAX_NOTIFICATIONS_PER_RUN || '20' }}

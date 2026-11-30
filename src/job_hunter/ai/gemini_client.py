@@ -34,6 +34,7 @@ class GeminiScorer:
         batch_size: int = 8,
         max_retries: int = 3,
         base_delay: float = 1.0,
+        thinking_level: str | None = "LOW",
     ) -> None:
         if client is not None:
             self._client: genai.Client | None = client
@@ -78,6 +79,7 @@ class GeminiScorer:
         self._batch_size = batch_size
         self._max_retries = max_retries
         self._base_delay = base_delay
+        self._thinking_level = thinking_level.upper() if thinking_level else None
 
     @property
     def model_name(self) -> str:
@@ -89,6 +91,12 @@ class GeminiScorer:
         sys_prompt: str,
         content: str,
     ) -> tuple[BatchResponse, int]:
+        thinking_config = (
+            types.ThinkingConfig(thinking_level=types.ThinkingLevel(self._thinking_level))
+            if self._thinking_level
+            else None
+        )
+
         async def _call() -> tuple[BatchResponse, int]:
             response = await client.aio.models.generate_content(
                 model=self._model,
@@ -98,6 +106,7 @@ class GeminiScorer:
                     response_mime_type="application/json",
                     response_schema=BatchResponse,
                     temperature=0.1,
+                    thinking_config=thinking_config,
                 ),
             )
             if isinstance(response.parsed, BatchResponse):

@@ -3,6 +3,7 @@ from typing import Any, cast
 
 import pytest
 from google import genai
+from google.genai import types
 from google.genai.errors import APIError
 
 from job_hunter.ai.gemini_client import GeminiScorer
@@ -259,3 +260,35 @@ async def test_init_falls_back_to_vertexai_when_api_key_missing(
     )
 
     assert calls == [{"vertexai": True, "project": "proj", "location": "europe-west1"}]
+
+
+async def test_score_vacancies_passes_thinking_level_config(
+    make_vacancy: Callable[..., Vacancy],
+    make_calibration_example: Callable[..., CalibrationExample],
+) -> None:
+    def _handler(call: int, contents: str) -> FakeGenaiResponse:
+        return FakeGenaiResponse(
+            parsed=BatchResponse(
+                ratings=[VacancyRatingOutput(batch_index=1, score=80, summary="Fit.")]
+            ),
+            usage_metadata=FakeUsage(total_token_count=40),
+        )
+
+    fake_low = FakeGenaiClient(_handler)
+    scorer_low = GeminiScorer(client=cast(genai.Client, fake_low), base_delay=0.0)
+    await scorer_low.score_vacancies([make_vacancy()], [make_calibration_example()], "CV")
+
+    cfg_low = cast(types.GenerateContentConfig, fake_low.aio.models.recorded_configs[0])
+    assert cfg_low.thinking_config is not None
+    assert cfg_low.thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+    fake_none = FakeGenaiClient(_handler)
+    scorer_none = GeminiScorer(
+        client=cast(genai.Client, fake_none),
+        base_delay=0.0,
+        thinking_level=None,
+    )
+    await scorer_none.score_vacancies([make_vacancy()], [make_calibration_example()], "CV")
+
+    cfg_none = cast(types.GenerateContentConfig, fake_none.aio.models.recorded_configs[0])
+    assert cfg_none.thinking_config is None
