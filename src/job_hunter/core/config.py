@@ -8,6 +8,7 @@ class Settings(BaseSettings):
 
     # Database
     db_url: str
+    test_db_url: str | None = None
 
     # db pool
     pool_size: int = 5
@@ -42,6 +43,19 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     max_notifications_per_run: int = 20
+
+    # admin panel user
+    admin_user_login: str | None = None
+    admin_user_password_hash: str | None = None
+    admin_session_secret: str | None = None
+    admin_session_ttl_seconds: int = 3600
+    admin_session_refresh_window: int = 1800
+
+    # env
+    is_production: bool = False
+
+    # cors allowed origins
+    allowed_origins: list[str] = ["http://localhost", "http://localhost:8000"]
 
 
 settings = Settings()

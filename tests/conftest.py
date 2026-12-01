@@ -1,9 +1,9 @@
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
 import pytest
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import (
@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from job_hunter.core.config import settings
 from job_hunter.db.base import Base
 from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
+from job_hunter.web.app import create_app
 from tests.factories.db_factories import (
     build_calibration_example,
     build_candidate_profile,
@@ -74,16 +76,31 @@ def mock_http_client() -> Callable[..., httpx.AsyncClient]:
     return _factory
 
 
-class _TestDbSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
-    test_db_url: str | None = None
+@pytest.fixture
+def api_app() -> Iterator[FastAPI]:
+    application = create_app()
+    try:
+        yield application
+    finally:
+        application.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def client(api_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api_app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as async_client:
+        yield async_client
 
 
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
-    raw_url = _TestDbSettings().test_db_url
+    raw_url = settings.test_db_url
     if not raw_url:
         pytest.skip("TEST_DB_URL is not set; skipping PostgreSQL integration tests")
+    if raw_url == settings.db_url:
+        pytest.fail("TEST_DB_URL must differ from DB_URL because integration tests wipe tables.")
 
     parsed = make_url(raw_url)
     db_name = parsed.database or ""
