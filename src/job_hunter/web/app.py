@@ -15,6 +15,7 @@ from job_hunter.core.logging import configure_logging
 from job_hunter.core.security import set_auth_cookies
 from job_hunter.db.session import engine
 from job_hunter.web.routers.admin_auth_router import router as admin_auth_router
+from job_hunter.web.routers.calibration_router import router as calibration_router
 from job_hunter.web.routers.vacancy_router import router as vacancy_router
 
 logger = logging.getLogger(__name__)
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
     api_router = APIRouter(prefix="/api")
     api_router.include_router(admin_auth_router)
     api_router.include_router(vacancy_router)
+    api_router.include_router(calibration_router)
     application.include_router(api_router)
 
     @application.get("/health", tags=["System"])

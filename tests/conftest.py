@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 import httpx
@@ -192,3 +192,12 @@ async def db_session(
                         "CASCADE"
                     )
                 )
+
+
+@pytest.fixture
+def seed_entities(db_session: AsyncSession) -> Callable[..., Awaitable[None]]:
+    async def _seed(*entities: Base) -> None:
+        db_session.add_all(entities)
+        await db_session.commit()
+
+    return _seed

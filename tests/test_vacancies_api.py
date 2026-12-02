@@ -1,20 +1,14 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
 
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import Vacancy
 
 pytestmark = pytest.mark.integration
-
-
-async def _seed_vacancies(db_session: AsyncSession, *vacancies: Vacancy) -> None:
-    db_session.add_all(vacancies)
-    await db_session.commit()
 
 
 async def test_vacancies_endpoints_require_authentication(
@@ -39,7 +33,7 @@ async def test_vacancies_endpoints_require_authentication(
 
 async def test_list_vacancies_pagination_defaults_and_list_schema(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
     empty_resp = await auth_db_client.get("/api/vacancies", params={"limit": 15, "offset": 5})
@@ -54,7 +48,7 @@ async def test_list_vacancies_pagination_defaults_and_list_schema(
         )
         for idx in range(5)
     ]
-    await _seed_vacancies(db_session, *vacancies)
+    await seed_entities(*vacancies)
 
     page1 = await auth_db_client.get("/api/vacancies", params={"limit": 2, "offset": 0})
     assert page1.status_code == 200
@@ -82,7 +76,7 @@ async def test_list_vacancies_pagination_defaults_and_list_schema(
 
 async def test_list_vacancies_sorting_nulls_last_and_tiebreaker(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
     scored_base = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -122,7 +116,7 @@ async def test_list_vacancies_sorting_nulls_last_and_tiebreaker(
         status=VacancyStatus.NEW,
         scored_at=None,
     )
-    await _seed_vacancies(db_session, unscored, tie_low, zero_score, top, tie_high)
+    await seed_entities(unscored, tie_low, zero_score, top, tie_high)
 
     desc_resp = await auth_db_client.get(
         "/api/vacancies",
@@ -166,11 +160,10 @@ async def test_list_vacancies_sorting_nulls_last_and_tiebreaker(
 
 async def test_list_vacancies_filters_and_score_boundaries(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
-    await _seed_vacancies(
-        db_session,
+    await seed_entities(
         make_vacancy(
             title="Zero DOU",
             source="dou_rss",
@@ -251,11 +244,10 @@ async def test_list_vacancies_filters_and_score_boundaries(
 
 async def test_list_vacancies_search_ilike_and_wildcard_escaping(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
-    await _seed_vacancies(
-        db_session,
+    await seed_entities(
         make_vacancy(title="Python Backend Engineer", company="Acme Corp"),
         make_vacancy(title="100% Remote Python", company="Beta Inc"),
         make_vacancy(title="1000 Remote Python", company="Gamma Inc"),
@@ -282,14 +274,14 @@ async def test_list_vacancies_search_ilike_and_wildcard_escaping(
 
 async def test_get_vacancy_detail_and_not_found(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
     vacancy = make_vacancy(
         external_id="ext-12345",
         description_raw="Full vacancy details with PostgreSQL and FastAPI.",
     )
-    await _seed_vacancies(db_session, vacancy)
+    await seed_entities(vacancy)
 
     ok_resp = await auth_db_client.get(f"/api/vacancies/{vacancy.id}")
     assert ok_resp.status_code == 200
@@ -305,7 +297,7 @@ async def test_get_vacancy_detail_and_not_found(
 
 async def test_update_vacancy_status_persists_and_handles_edge_cases(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
     vacancy = make_vacancy(
@@ -313,7 +305,7 @@ async def test_update_vacancy_status_persists_and_handles_edge_cases(
         ai_score=84,
         description_raw="Detailed description preserved on status update.",
     )
-    await _seed_vacancies(db_session, vacancy)
+    await seed_entities(vacancy)
 
     apply_resp = await auth_db_client.patch(
         f"/api/vacancies/{vacancy.id}/status",
@@ -359,11 +351,11 @@ async def test_update_vacancy_status_persists_and_handles_edge_cases(
 
 async def test_delete_vacancy_persists_and_is_idempotent(
     auth_db_client: httpx.AsyncClient,
-    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
     make_vacancy: Callable[..., Vacancy],
 ) -> None:
     vacancy = make_vacancy()
-    await _seed_vacancies(db_session, vacancy)
+    await seed_entities(vacancy)
 
     del_resp = await auth_db_client.delete(f"/api/vacancies/{vacancy.id}")
     assert del_resp.status_code == 204
