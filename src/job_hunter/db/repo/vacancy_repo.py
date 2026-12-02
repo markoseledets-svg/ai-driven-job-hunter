@@ -1,14 +1,17 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, UnaryExpression, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from uuid6 import UUID
+from sqlalchemy.orm import InstrumentedAttribute, defer
 
 from job_hunter.ai.schemas import ScoredVacancy
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import Vacancy
 from job_hunter.db.repo.base_repo import BaseRepository
+from job_hunter.schemas.vacancy_schemas import SortOrder, VacancyListQuery, VacancySortBy
 
 
 class VacancyRepository(BaseRepository[Vacancy]):
@@ -110,3 +113,63 @@ class VacancyRepository(BaseRepository[Vacancy]):
         )
         result = await self._session.execute(stmt)
         return len(result.scalars().all())
+
+    def _build_predicates(self, query_params: VacancyListQuery) -> list[ColumnElement[bool]]:
+        predicates: list[ColumnElement[bool]] = []
+        if query_params.status:
+            predicates.append(Vacancy.status.in_(query_params.status))
+        if query_params.source:
+            predicates.append(Vacancy.source == query_params.source)
+        if query_params.min_score is not None:
+            predicates.append(Vacancy.ai_score >= query_params.min_score)
+        if query_params.max_score is not None:
+            predicates.append(Vacancy.ai_score <= query_params.max_score)
+        if query_params.search:
+            escaped = (
+                query_params.search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            predicates.append(
+                or_(
+                    Vacancy.title.ilike(pattern, escape="\\"),
+                    Vacancy.company.ilike(pattern, escape="\\"),
+                )
+            )
+        return predicates
+
+    def _build_sort_clause(
+        self,
+        sort_by: VacancySortBy = VacancySortBy.FETCHED_AT,
+        sort_order: SortOrder = SortOrder.DESC,
+    ) -> UnaryExpression[Any]:
+        sort_map: dict[VacancySortBy, InstrumentedAttribute[Any]] = {
+            VacancySortBy.FETCHED_AT: Vacancy.fetched_at,
+            VacancySortBy.AI_SCORE: Vacancy.ai_score,
+            VacancySortBy.SCORED_AT: Vacancy.scored_at,
+        }
+        column = sort_map[sort_by]
+        if sort_order == SortOrder.ASC:
+            return column.asc().nulls_last()
+        return column.desc().nulls_last()
+
+    async def get_total_count(self, query: VacancyListQuery) -> int:
+        predicates = self._build_predicates(query)
+        stmt = select(func.count(Vacancy.id)).where(*predicates)
+        return (await self._session.scalar(stmt)) or 0
+
+    async def get_vacancies(self, query: VacancyListQuery) -> list[Vacancy]:
+        predicates = self._build_predicates(query)
+        sort_clause = self._build_sort_clause(
+            sort_by=query.sort_by,
+            sort_order=query.sort_order,
+        )
+        stmt = (
+            select(Vacancy)
+            .options(defer(Vacancy.description_raw))
+            .where(*predicates)
+            .order_by(sort_clause, Vacancy.id.desc())
+            .limit(query.limit)
+            .offset(query.offset)
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())

@@ -13,12 +13,16 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.pool import NullPool
+from uuid6 import uuid7
 
 from job_hunter.core.config import settings
+from job_hunter.core.security import ADMIN_COOKIE_NAME, generate_token, hash_password
 from job_hunter.db.base import Base
 from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
+from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.web.app import create_app
+from job_hunter.web.dependencies import get_admin_auth_service, get_db_session
 from tests.factories.db_factories import (
     build_calibration_example,
     build_candidate_profile,
@@ -92,6 +96,38 @@ async def client(api_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
         base_url="http://testserver",
     ) as async_client:
         yield async_client
+
+
+@pytest.fixture
+def db_client(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> httpx.AsyncClient:
+    async def _override_get_db_session() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    api_app.dependency_overrides[get_db_session] = _override_get_db_session
+    return client
+
+
+@pytest.fixture
+def auth_db_client(
+    api_app: FastAPI,
+    db_client: httpx.AsyncClient,
+) -> httpx.AsyncClient:
+    raw_input = f"pw-{uuid7().hex}"
+    signing_val = f"sign-{uuid7().hex}"
+    service = AdminAuthService(
+        admin_username="admin",
+        admin_password_hash=hash_password(raw_input),
+        session_secret=signing_val,
+        ttl_seconds=3600,
+        refresh_window_seconds=1800,
+    )
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+    db_client.cookies.set(ADMIN_COOKIE_NAME, generate_token(signing_val))
+    return db_client
 
 
 @pytest.fixture(scope="session")

@@ -1,12 +1,9 @@
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from job_hunter.core.config import settings
 from job_hunter.core.security import delete_auth_cookies, set_auth_cookies
 from job_hunter.schemas.admin_auth_schemas import AuthStatusResponse, BaseAuthModel
-from job_hunter.services.admin_auth_service import AdminAuthService
-from job_hunter.web.dependencies import get_admin_auth_service, require_admin
+from job_hunter.web.dependencies import AdminAuthServiceDep, RequireAdminDep
 
 router = APIRouter(prefix="/auth", tags=["Admin Auth"])
 
@@ -15,7 +12,7 @@ router = APIRouter(prefix="/auth", tags=["Admin Auth"])
 def login(
     response: Response,
     auth_data: BaseAuthModel,
-    service: Annotated[AdminAuthService, Depends(get_admin_auth_service)],
+    service: AdminAuthServiceDep,
 ) -> AuthStatusResponse:
     token = service.verify_admin_login(auth_data)
     set_auth_cookies(
@@ -31,7 +28,7 @@ def login(
 def logout(
     request: Request,
     response: Response,
-    _: Annotated[None, Depends(require_admin)],
+    _: RequireAdminDep,
 ) -> AuthStatusResponse:
     request.state.refreshed_admin_token = None
     delete_auth_cookies(response=response, is_secure=settings.is_production)
@@ -40,6 +37,6 @@ def logout(
 
 @router.get("/me", response_model=AuthStatusResponse)
 def me(
-    _: Annotated[None, Depends(require_admin)],
+    _: RequireAdminDep,
 ) -> AuthStatusResponse:
     return AuthStatusResponse(authenticated=True)

@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated
 
 from fastapi import Cookie, Depends, Request
@@ -7,13 +7,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import UnauthorizedError
 from job_hunter.core.security import ADMIN_COOKIE_NAME
+from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.db.session import async_session_maker
 from job_hunter.services.admin_auth_service import AdminAuthService
+from job_hunter.services.vacancy_service import VacancyService
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
     async with async_session_maker() as session:
         yield session
+
+
+DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+def get_service[RepoT, ServiceT](
+    repo_cls: Callable[[AsyncSession], RepoT],
+    service_cls: Callable[[RepoT], ServiceT],
+) -> Callable[[AsyncSession], ServiceT]:
+    def _factory(session: DbSessionDep) -> ServiceT:
+        return service_cls(repo_cls(session))
+
+    return _factory
 
 
 def get_admin_auth_service() -> AdminAuthService:
@@ -37,3 +52,10 @@ def require_admin(
     refreshed = service.verify_session(admin_session_token)
     if refreshed is not None:
         request.state.refreshed_admin_token = refreshed
+
+
+get_vacancy_service = get_service(VacancyRepository, VacancyService)
+
+AdminAuthServiceDep = Annotated[AdminAuthService, Depends(get_admin_auth_service)]
+RequireAdminDep = Annotated[None, Depends(require_admin)]
+VacancyServiceDep = Annotated[VacancyService, Depends(get_vacancy_service)]
