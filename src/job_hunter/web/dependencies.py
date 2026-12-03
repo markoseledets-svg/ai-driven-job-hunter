@@ -8,10 +8,12 @@ from job_hunter.core.config import settings
 from job_hunter.core.exceptions import UnauthorizedError
 from job_hunter.core.security import ADMIN_COOKIE_NAME
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
+from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.db.session import async_session_maker
 from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.services.calibration_service import CalibrationService
+from job_hunter.services.profile_service import ProfileService
 from job_hunter.services.vacancy_service import VacancyService
 
 
@@ -58,8 +60,10 @@ def require_admin(
 
 get_vacancy_service = get_service(VacancyRepository, VacancyService)
 get_calibration_service = get_service(CalibrationRepository, CalibrationService)
+get_profile_service = get_service(ProfileRepository, ProfileService)
 
 AdminAuthServiceDep = Annotated[AdminAuthService, Depends(get_admin_auth_service)]
 RequireAdminDep = Annotated[None, Depends(require_admin)]
 VacancyServiceDep = Annotated[VacancyService, Depends(get_vacancy_service)]
 CalibrationServiceDep = Annotated[CalibrationService, Depends(get_calibration_service)]
+ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]

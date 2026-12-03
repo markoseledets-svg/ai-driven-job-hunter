@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from job_hunter.core.schemas import PrefilterConfig
+from job_hunter.schemas.profile_schemas import PrefilterConfig
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.prefilter import Prefilter
 
