@@ -4,7 +4,7 @@ from typing import Any
 from uuid6 import uuid7
 
 from job_hunter.db.enums import VacancyStatus
-from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
+from job_hunter.db.models import CalibrationExample, CandidateProfile, PipelineRun, Vacancy
 
 
 def build_vacancy(**overrides: Any) -> Vacancy:
@@ -56,3 +56,23 @@ def build_candidate_profile(**overrides: Any) -> CandidateProfile:
     }
     defaults.update(overrides)
     return CandidateProfile(**defaults)
+
+
+def build_pipeline_run(**overrides: Any) -> PipelineRun:
+    """Create an ORM PipelineRun instance with sensible defaults for tests."""
+    now = datetime.now(UTC)
+    defaults: dict[str, Any] = {
+        "id": uuid7(),
+        "started_at": now,
+        "finished_at": now,
+        "fetched_count": 10,
+        "deduped_count": 8,
+        "prefiltered_count": 2,
+        "ai_scored_count": 5,
+        "notified_count": 1,
+        "estimated_tokens": 1200,
+        "status": "success",
+        "error_log": None,
+    }
+    defaults.update(overrides)
+    return PipelineRun(**defaults)

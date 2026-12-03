@@ -18,7 +18,7 @@ from uuid6 import uuid7
 from job_hunter.core.config import settings
 from job_hunter.core.security import ADMIN_COOKIE_NAME, generate_token, hash_password
 from job_hunter.db.base import Base
-from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
+from job_hunter.db.models import CalibrationExample, CandidateProfile, PipelineRun, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.web.app import create_app
@@ -26,6 +26,7 @@ from job_hunter.web.dependencies import get_admin_auth_service, get_db_session
 from tests.factories.db_factories import (
     build_calibration_example,
     build_candidate_profile,
+    build_pipeline_run,
     build_vacancy,
 )
 from tests.factories.vacancy_factory import RawVacancyFactory
@@ -60,6 +61,11 @@ def make_calibration_example() -> Callable[..., CalibrationExample]:
 @pytest.fixture
 def make_candidate_profile() -> Callable[..., CandidateProfile]:
     return build_candidate_profile
+
+
+@pytest.fixture
+def make_pipeline_run() -> Callable[..., PipelineRun]:
+    return build_pipeline_run
 
 
 @pytest.fixture

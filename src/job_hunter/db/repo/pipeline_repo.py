@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
 
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from job_hunter.db.models import PipelineRun
 from job_hunter.db.repo.base_repo import BaseRepository
+from job_hunter.schemas.pipeline_run_schemas import PipelineRunListQuery
 
 
 class PipelineRepository(BaseRepository[PipelineRun]):
@@ -39,3 +41,24 @@ class PipelineRepository(BaseRepository[PipelineRun]):
         run.error_log = error_log
         await self._session.flush()
         return run
+
+    def _build_predicates(self, query: PipelineRunListQuery) -> list[ColumnElement[bool]]:
+        predicates: list[ColumnElement[bool]] = []
+        if query.status:
+            predicates.append(PipelineRun.status == query.status)
+        return predicates
+
+    async def get_total_count(self, query: PipelineRunListQuery) -> int:
+        stmt = select(func.count(PipelineRun.id)).where(*self._build_predicates(query))
+        return (await self._session.scalar(stmt)) or 0
+
+    async def list_runs(self, query: PipelineRunListQuery) -> list[PipelineRun]:
+        stmt = (
+            select(PipelineRun)
+            .where(*self._build_predicates(query))
+            .order_by(PipelineRun.started_at.desc(), PipelineRun.id.desc())
+            .limit(query.limit)
+            .offset(query.offset)
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
