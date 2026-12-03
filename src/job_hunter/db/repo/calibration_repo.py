@@ -14,3 +14,15 @@ class CalibrationRepository(BaseRepository[CalibrationExample]):
             select(CalibrationExample).where(CalibrationExample.is_active.is_(True))
         )
         return list(result.scalars().all())
+
+    async def list_examples(self, *, is_active: bool | None = None) -> list[CalibrationExample]:
+        stmt = select(CalibrationExample)
+        if is_active is not None:
+            stmt = stmt.where(CalibrationExample.is_active.is_(is_active))
+        stmt = stmt.order_by(
+            CalibrationExample.is_active.desc(),
+            CalibrationExample.created_at.desc(),
+            CalibrationExample.id.desc(),
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())

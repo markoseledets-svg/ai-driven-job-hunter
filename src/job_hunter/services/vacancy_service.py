@@ -1,11 +1,17 @@
 import logging
+from uuid import UUID
 
-from uuid6 import UUID
-
+from job_hunter.core.exceptions import ConflictError, NotFoundError
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import Vacancy
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
-from job_hunter.schemas.vacancy_schemas import RawVacancy
+from job_hunter.schemas.vacancy_schemas import (
+    RawVacancy,
+    VacancyDetailResponse,
+    VacancyListItem,
+    VacancyListQuery,
+    VacancyListResponse,
+)
 from job_hunter.services.prefilter import Prefilter
 
 logger = logging.getLogger(__name__)
@@ -96,3 +102,47 @@ class VacancyService:
             prefiltered,
         )
         return added_vacancies
+
+    async def list_vacancies(self, query: VacancyListQuery) -> VacancyListResponse:
+        total = await self._vacancy_repo.get_total_count(query=query)
+        if total == 0:
+            return VacancyListResponse(items=[], total=0, limit=query.limit, offset=query.offset)
+        vacancies = await self._vacancy_repo.get_vacancies(query=query)
+        return VacancyListResponse(
+            items=[VacancyListItem.model_validate(v) for v in vacancies],
+            total=total,
+            limit=query.limit,
+            offset=query.offset,
+        )
+
+    async def _get_vacancy_orm(self, vacancy_id: UUID) -> Vacancy:
+        vacancy = await self._vacancy_repo.get_by_id(vacancy_id)
+        if not vacancy:
+            raise NotFoundError("Vacancy not found")
+        return vacancy
+
+    async def get_vacancy_by_id(self, vacancy_id: UUID) -> VacancyDetailResponse:
+        vacancy = await self._get_vacancy_orm(vacancy_id)
+        return VacancyDetailResponse.model_validate(vacancy)
+
+    async def update_status(
+        self, vacancy_id: UUID, new_status: VacancyStatus
+    ) -> VacancyDetailResponse:
+        vacancy = await self._get_vacancy_orm(vacancy_id)
+        if vacancy.status == new_status:
+            raise ConflictError("New status has to be different from previous.")
+        previous_status = vacancy.status
+        vacancy.status = new_status
+        await self._vacancy_repo._session.commit()
+        logger.info(
+            "Updated vacancy status id=%s from=%s to=%s",
+            vacancy_id,
+            previous_status,
+            new_status,
+        )
+        return VacancyDetailResponse.model_validate(vacancy)
+
+    async def delete_vacancy(self, vacancy_id: UUID) -> None:
+        await self._vacancy_repo.delete_by_id(vacancy_id)
+        await self._vacancy_repo._session.commit()
+        logger.info("Deleted vacancy id=%s", vacancy_id)

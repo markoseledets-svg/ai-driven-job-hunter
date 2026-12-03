@@ -2,7 +2,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from job_hunter.core.schemas import PrefilterConfig
+from job_hunter.schemas.profile_schemas import PrefilterConfig
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 
 logger = logging.getLogger(__name__)

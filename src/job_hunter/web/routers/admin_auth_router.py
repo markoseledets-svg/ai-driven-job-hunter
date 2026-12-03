@@ -1,0 +1,42 @@
+from fastapi import APIRouter, Request, Response
+
+from job_hunter.core.config import settings
+from job_hunter.core.security import delete_auth_cookies, set_auth_cookies
+from job_hunter.schemas.admin_auth_schemas import AuthStatusResponse, BaseAuthModel
+from job_hunter.web.dependencies import AdminAuthServiceDep, RequireAdminDep
+
+router = APIRouter(prefix="/auth", tags=["Admin Auth"])
+
+
+@router.post("/login", response_model=AuthStatusResponse)
+def login(
+    response: Response,
+    auth_data: BaseAuthModel,
+    service: AdminAuthServiceDep,
+) -> AuthStatusResponse:
+    token = service.verify_admin_login(auth_data)
+    set_auth_cookies(
+        response=response,
+        token=token,
+        token_ttl=settings.admin_session_ttl_seconds,
+        is_secure=settings.is_production,
+    )
+    return AuthStatusResponse(authenticated=True)
+
+
+@router.post("/logout", response_model=AuthStatusResponse)
+def logout(
+    request: Request,
+    response: Response,
+    _: RequireAdminDep,
+) -> AuthStatusResponse:
+    request.state.refreshed_admin_token = None
+    delete_auth_cookies(response=response, is_secure=settings.is_production)
+    return AuthStatusResponse(authenticated=False)
+
+
+@router.get("/me", response_model=AuthStatusResponse)
+def me(
+    _: RequireAdminDep,
+) -> AuthStatusResponse:
+    return AuthStatusResponse(authenticated=True)

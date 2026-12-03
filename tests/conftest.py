@@ -1,9 +1,9 @@
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 import httpx
 import pytest
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import (
@@ -13,13 +13,20 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.pool import NullPool
+from uuid6 import uuid7
 
+from job_hunter.core.config import settings
+from job_hunter.core.security import ADMIN_COOKIE_NAME, generate_token, hash_password
 from job_hunter.db.base import Base
-from job_hunter.db.models import CalibrationExample, CandidateProfile, Vacancy
+from job_hunter.db.models import CalibrationExample, CandidateProfile, PipelineRun, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
+from job_hunter.services.admin_auth_service import AdminAuthService
+from job_hunter.web.app import create_app
+from job_hunter.web.dependencies import get_admin_auth_service, get_db_session
 from tests.factories.db_factories import (
     build_calibration_example,
     build_candidate_profile,
+    build_pipeline_run,
     build_vacancy,
 )
 from tests.factories.vacancy_factory import RawVacancyFactory
@@ -57,6 +64,11 @@ def make_candidate_profile() -> Callable[..., CandidateProfile]:
 
 
 @pytest.fixture
+def make_pipeline_run() -> Callable[..., PipelineRun]:
+    return build_pipeline_run
+
+
+@pytest.fixture
 def mock_http_client() -> Callable[..., httpx.AsyncClient]:
     def _factory(
         *,
@@ -74,16 +86,63 @@ def mock_http_client() -> Callable[..., httpx.AsyncClient]:
     return _factory
 
 
-class _TestDbSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
-    test_db_url: str | None = None
+@pytest.fixture
+def api_app() -> Iterator[FastAPI]:
+    application = create_app()
+    try:
+        yield application
+    finally:
+        application.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def client(api_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api_app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as async_client:
+        yield async_client
+
+
+@pytest.fixture
+def db_client(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> httpx.AsyncClient:
+    async def _override_get_db_session() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    api_app.dependency_overrides[get_db_session] = _override_get_db_session
+    return client
+
+
+@pytest.fixture
+def auth_db_client(
+    api_app: FastAPI,
+    db_client: httpx.AsyncClient,
+) -> httpx.AsyncClient:
+    raw_input = f"pw-{uuid7().hex}"
+    signing_val = f"sign-{uuid7().hex}"
+    service = AdminAuthService(
+        admin_username="admin",
+        admin_password_hash=hash_password(raw_input),
+        session_secret=signing_val,
+        ttl_seconds=3600,
+        refresh_window_seconds=1800,
+    )
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+    db_client.cookies.set(ADMIN_COOKIE_NAME, generate_token(signing_val))
+    return db_client
 
 
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
-    raw_url = _TestDbSettings().test_db_url
+    raw_url = settings.test_db_url
     if not raw_url:
         pytest.skip("TEST_DB_URL is not set; skipping PostgreSQL integration tests")
+    if raw_url == settings.db_url:
+        pytest.fail("TEST_DB_URL must differ from DB_URL because integration tests wipe tables.")
 
     parsed = make_url(raw_url)
     db_name = parsed.database or ""
@@ -139,3 +198,12 @@ async def db_session(
                         "CASCADE"
                     )
                 )
+
+
+@pytest.fixture
+def seed_entities(db_session: AsyncSession) -> Callable[..., Awaitable[None]]:
+    async def _seed(*entities: Base) -> None:
+        db_session.add_all(entities)
+        await db_session.commit()
+
+    return _seed

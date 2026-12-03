@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from job_hunter.core.schemas import PrefilterConfig
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import (
     CalibrationExample,
@@ -17,6 +16,7 @@ from job_hunter.db.models import (
     PipelineRun,
     Vacancy,
 )
+from job_hunter.schemas.profile_schemas import PrefilterConfig
 from job_hunter.sources.normalizer import build_dedup_hash
 
 logger = logging.getLogger(__name__)

@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from job_hunter.ai.gemini_client import GeminiScorer
 from job_hunter.core.logging import bind_run_id
-from job_hunter.core.schemas import PrefilterConfig
 from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import PipelineRun
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
@@ -13,6 +12,7 @@ from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.notifications.telegram_sender import TelegramAlertSender
+from job_hunter.schemas.profile_schemas import PrefilterConfig
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.prefilter import Prefilter
 from job_hunter.services.vacancy_service import VacancyService

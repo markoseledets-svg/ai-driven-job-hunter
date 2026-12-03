@@ -1,9 +1,9 @@
 from collections.abc import Sequence
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from uuid6 import UUID
 
 from job_hunter.db.base import BaseIndexModel
 
@@ -28,3 +28,6 @@ class BaseRepository[ModelType: BaseIndexModel]:
     async def get_by_id(self, entity_id: UUID) -> ModelType | None:
         result = await self._session.execute(select(self._model).where(self._model.id == entity_id))
         return result.scalar_one_or_none()
+
+    async def delete_by_id(self, entity_id: UUID) -> None:
+        await self._session.execute(delete(self._model).where(self._model.id == entity_id))
