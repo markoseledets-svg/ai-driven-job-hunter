@@ -1,22 +1,29 @@
+import hmac
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated
 
-from fastapi import Cookie, Depends, Request
+import httpx
+from fastapi import Cookie, Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from job_hunter.core.config import settings
-from job_hunter.core.exceptions import UnauthorizedError
+from job_hunter.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from job_hunter.core.security import ADMIN_COOKIE_NAME
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
 from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
 from job_hunter.db.session import async_session_maker
+from job_hunter.notifications.telegram_sender import TelegramAlertSender
 from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.services.calibration_service import CalibrationService
 from job_hunter.services.pipeline_run_service import PipelineRunService
 from job_hunter.services.profile_service import ProfileService
+from job_hunter.services.telegram_webhook_service import TelegramWebhookService
 from job_hunter.services.vacancy_service import VacancyService
+
+logger = logging.getLogger(__name__)
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
@@ -71,3 +78,52 @@ VacancyServiceDep = Annotated[VacancyService, Depends(get_vacancy_service)]
 CalibrationServiceDep = Annotated[CalibrationService, Depends(get_calibration_service)]
 ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]
 PipelineRunServiceDep = Annotated[PipelineRunService, Depends(get_pipeline_run_service)]
+
+
+def verify_telegram_webhook_secret(
+    header_value: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
+) -> None:
+    if not settings.telegram_webhook_secret:
+        logger.warning("Telegram webhook is not configured")
+        raise ServiceUnavailableError()
+    if not header_value or not hmac.compare_digest(header_value, settings.telegram_webhook_secret):
+        logger.warning("Telegram webhook authentication failed")
+        raise UnauthorizedError("Authentication required")
+
+
+async def get_http_client(request: Request) -> AsyncIterator[httpx.AsyncClient]:
+    app_client = getattr(request.app.state, "http_client", None)
+    if isinstance(app_client, httpx.AsyncClient):
+        yield app_client
+        return
+    async with httpx.AsyncClient(timeout=10.0) as fallback_client:
+        yield fallback_client
+
+
+HttpClientDep = Annotated[httpx.AsyncClient, Depends(get_http_client)]
+
+
+def get_telegram_sender(http_client: HttpClientDep) -> TelegramAlertSender:
+    return TelegramAlertSender(
+        client=http_client,
+        bot_token=settings.telegram_bot_token,
+        chat_id=settings.telegram_chat_id,
+    )
+
+
+TelegramSenderDep = Annotated[TelegramAlertSender, Depends(get_telegram_sender)]
+
+
+def get_telegram_webhook_service(
+    vacancy_service: VacancyServiceDep,
+    telegram_sender: TelegramSenderDep,
+) -> TelegramWebhookService:
+    return TelegramWebhookService(
+        vacancy_service=vacancy_service,
+        telegram_sender=telegram_sender,
+        allowed_chat_id=settings.telegram_chat_id,
+    )
+
+
+TelegramWebhookServiceDep = Annotated[TelegramWebhookService, Depends(get_telegram_webhook_service)]
+VerifyTelegramWebhookDep = Annotated[None, Depends(verify_telegram_webhook_secret)]

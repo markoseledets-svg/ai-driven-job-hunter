@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,17 +19,20 @@ from job_hunter.web.routers.admin_auth_router import router as admin_auth_router
 from job_hunter.web.routers.calibration_router import router as calibration_router
 from job_hunter.web.routers.profile_router import router as profile_router
 from job_hunter.web.routers.runs_router import router as runs_router
+from job_hunter.web.routers.tg_webhook import router as tg_webhook_router
 from job_hunter.web.routers.vacancy_router import router as vacancy_router
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def _lifespan(_: FastAPI) -> AsyncGenerator[None]:
+async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
     configure_logging(level=settings.log_level, log_format=settings.log_format)
+    app.state.http_client = httpx.AsyncClient(timeout=10.0)
     try:
         yield
     finally:
+        await app.state.http_client.aclose()
         await engine.dispose()
 
 
@@ -133,6 +137,7 @@ def create_app() -> FastAPI:
     api_router.include_router(calibration_router)
     api_router.include_router(profile_router)
     api_router.include_router(runs_router)
+    api_router.include_router(tg_webhook_router)
     application.include_router(api_router)
 
     @application.get("/health", tags=["System"])
