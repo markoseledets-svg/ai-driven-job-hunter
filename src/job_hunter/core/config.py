@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # tg bot
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
+    telegram_webhook_secret: str | None = None
     max_notifications_per_run: int = 20
 
     # admin panel user

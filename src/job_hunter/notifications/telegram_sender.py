@@ -4,21 +4,23 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 import httpx
 from tenacity import RetryCallState, wait_exponential
 from tenacity.wait import wait_base
-from uuid6 import UUID
 
 from job_hunter.core.retry import (
     DEFAULT_RETRYABLE_STATUS_CODES,
     async_retry,
     is_retryable_http_error,
 )
+from job_hunter.db.enums import VacancyStatus
 from job_hunter.db.models import Vacancy
 
 logger = logging.getLogger(__name__)
 
+_TELEGRAM_API_BASE_URL = "https://api.telegram.org"
 _TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
 
@@ -162,17 +164,39 @@ def format_vacancy_message(vacancy: Vacancy) -> str:
     )[:_TELEGRAM_MAX_MESSAGE_LENGTH]
 
 
-def build_reply_markup(vacancy: Vacancy) -> dict[str, Any]:
+def build_status_reply_markup(
+    canonical_url: str,
+    vacancy_id: UUID,
+    status: VacancyStatus,
+) -> dict[str, Any]:
     rows: list[list[dict[str, str]]] = []
-    if vacancy.canonical_url.startswith(("http://", "https://")):
-        rows.append([{"text": "🔗 Open Vacancy", "url": vacancy.canonical_url}])
-    rows.append(
-        [
-            {"text": "✅ Applied", "callback_data": f"apply:{vacancy.id}"},
-            {"text": "⏭ Skip", "callback_data": f"skip:{vacancy.id}"},
+    if canonical_url.startswith(("http://", "https://")):
+        rows.append([{"text": "🔗 Open Vacancy", "url": canonical_url}])
+
+    if status == VacancyStatus.APPLIED:
+        action_row = [
+            {"text": "✅ Applied · Switch to Skip", "callback_data": f"skip:{vacancy_id}"}
         ]
-    )
+    elif status == VacancyStatus.SKIPPED:
+        action_row = [
+            {"text": "⏭ Skipped · Switch to Applied", "callback_data": f"apply:{vacancy_id}"}
+        ]
+    else:
+        action_row = [
+            {"text": "✅ Applied", "callback_data": f"apply:{vacancy_id}"},
+            {"text": "⏭ Skip", "callback_data": f"skip:{vacancy_id}"},
+        ]
+
+    rows.append(action_row)
     return {"inline_keyboard": rows}
+
+
+def build_reply_markup(vacancy: Vacancy) -> dict[str, Any]:
+    return build_status_reply_markup(
+        canonical_url=vacancy.canonical_url,
+        vacancy_id=vacancy.id,
+        status=vacancy.status,
+    )
 
 
 def _extract_error_details(response: httpx.Response) -> tuple[str, float | None]:
@@ -203,6 +227,7 @@ class TelegramAlertSender:
     def __init__(
         self,
         client: httpx.AsyncClient,
+        webhook_secret: str | None = None,
         bot_token: str | None = None,
         chat_id: str | None = None,
         max_retries: int = 3,
@@ -211,19 +236,26 @@ class TelegramAlertSender:
         timeout: float = 10.0,
     ) -> None:
         self._client = client
+        self._webhook_secret = webhook_secret
         self._bot_token = bot_token
         self._chat_id = chat_id
         self._max_retries = max_retries
         self._base_delay = base_delay
         self._send_delay = send_delay
         self._timeout = timeout
+        self._base_url = (
+            f"{_TELEGRAM_API_BASE_URL}/bot{self._bot_token}" if self._bot_token else None
+        )
 
     @property
     def is_configured(self) -> bool:
         return bool(self._bot_token and self._chat_id)
 
-    async def _send_payload(self, payload: dict[str, Any]) -> None:
-        url = f"https://api.telegram.org/bot{self._bot_token}/sendMessage"
+    async def _call_api(self, method: str, payload: dict[str, Any]) -> None:
+        if not self._base_url:
+            raise RuntimeError("Telegram bot is not configured")
+
+        url = f"{self._base_url}/{method}"
 
         async def _request() -> None:
             response = await self._client.post(
@@ -262,7 +294,38 @@ class TelegramAlertSender:
             "disable_web_page_preview": True,
             "reply_markup": build_reply_markup(vacancy),
         }
-        await self._send_payload(payload)
+        await self._call_api("sendMessage", payload)
+
+    async def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: str,
+        *,
+        show_alert: bool = False,
+    ) -> None:
+        await self._call_api(
+            "answerCallbackQuery",
+            {
+                "callback_query_id": callback_query_id,
+                "text": text[:200],
+                "show_alert": show_alert,
+            },
+        )
+
+    async def edit_message_reply_markup(
+        self,
+        chat_id: int | str,
+        message_id: int,
+        reply_markup: dict[str, Any],
+    ) -> None:
+        await self._call_api(
+            "editMessageReplyMarkup",
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": reply_markup,
+            },
+        )
 
     async def send_vacancies(self, vacancies: Sequence[Vacancy]) -> NotificationResult:
         if not self.is_configured:
