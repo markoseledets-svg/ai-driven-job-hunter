@@ -51,6 +51,9 @@ def get_admin_auth_service() -> AdminAuthService:
         session_secret=settings.admin_session_secret,
         ttl_seconds=settings.admin_session_ttl_seconds,
         refresh_window_seconds=settings.admin_session_refresh_window,
+        otp_session_secret=settings.otp_session_secret,
+        otp_secret=settings.otp_secret,
+        otp_token_ttl=settings.otp_token_ttl,
     )
 
 

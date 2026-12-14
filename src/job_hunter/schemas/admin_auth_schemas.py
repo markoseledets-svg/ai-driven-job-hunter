@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class BaseAuthModel(BaseModel):
@@ -8,3 +8,18 @@ class BaseAuthModel(BaseModel):
 
 class AuthStatusResponse(BaseModel):
     authenticated: bool
+
+
+class LoginResponse(BaseModel):
+    otp_required: bool = True
+
+
+class OtpModel(BaseModel):
+    otp: str = Field(pattern=r"^\d{6}$")
+
+    @field_validator("otp", mode="before")
+    @classmethod
+    def _normalize_otp(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().replace(" ", "")
+        return value

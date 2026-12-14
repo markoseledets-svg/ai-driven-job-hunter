@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 import httpx
+import pyotp
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import text
@@ -128,6 +129,8 @@ def auth_db_client(
         admin_username="admin",
         admin_password_hash=hash_password(raw_input),
         session_secret=signing_val,
+        otp_session_secret=f"otp-sign-{uuid7().hex}",
+        otp_secret=pyotp.random_base32(),
         ttl_seconds=3600,
         refresh_window_seconds=1800,
     )

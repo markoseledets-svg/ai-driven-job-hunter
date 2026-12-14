@@ -1,25 +1,64 @@
-from fastapi import APIRouter, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Cookie, Request, Response
 
 from job_hunter.core.config import settings
-from job_hunter.core.security import delete_auth_cookies, set_auth_cookies
-from job_hunter.schemas.admin_auth_schemas import AuthStatusResponse, BaseAuthModel
+from job_hunter.core.security import (
+    ADMIN_COOKIE_NAME,
+    OTP_COOKIE_NAME,
+    delete_auth_cookies,
+    set_auth_cookies,
+)
+from job_hunter.schemas.admin_auth_schemas import (
+    AuthStatusResponse,
+    BaseAuthModel,
+    LoginResponse,
+    OtpModel,
+)
 from job_hunter.web.dependencies import AdminAuthServiceDep, RequireAdminDep
 
 router = APIRouter(prefix="/auth", tags=["Admin Auth"])
 
 
-@router.post("/login", response_model=AuthStatusResponse)
+@router.post("/login", response_model=LoginResponse)
 def login(
     response: Response,
     auth_data: BaseAuthModel,
     service: AdminAuthServiceDep,
-) -> AuthStatusResponse:
+) -> LoginResponse:
     token = service.verify_admin_login(auth_data)
+    set_auth_cookies(
+        key=OTP_COOKIE_NAME,
+        response=response,
+        token=token,
+        token_ttl=settings.otp_token_ttl,
+        is_secure=settings.is_production,
+        path="/api/auth",
+    )
+    return LoginResponse(otp_required=True)
+
+
+@router.post("/verify-otp", response_model=AuthStatusResponse)
+def verify_otp(
+    response: Response,
+    service: AdminAuthServiceDep,
+    otp_data: OtpModel,
+    otp_session_token: Annotated[str | None, Cookie(alias=OTP_COOKIE_NAME)] = None,
+) -> AuthStatusResponse:
+    token = service.verify_admin_otp(otp=otp_data.otp, token=otp_session_token)
+    delete_auth_cookies(
+        response=response,
+        is_secure=settings.is_production,
+        key=OTP_COOKIE_NAME,
+        path="/api/auth",
+    )
     set_auth_cookies(
         response=response,
         token=token,
         token_ttl=settings.admin_session_ttl_seconds,
         is_secure=settings.is_production,
+        key=ADMIN_COOKIE_NAME,
+        path="/",
     )
     return AuthStatusResponse(authenticated=True)
 

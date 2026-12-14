@@ -58,5 +58,10 @@ class Settings(BaseSettings):
     # cors allowed origins
     allowed_origins: list[str] = ["http://localhost", "http://localhost:8000"]
 
+    # OTP
+    otp_secret: str | None = None
+    otp_session_secret: str | None = None
+    otp_token_ttl: int = 180
+
 
 settings = Settings()
