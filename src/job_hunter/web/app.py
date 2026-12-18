@@ -14,6 +14,7 @@ from job_hunter.core.config import settings
 from job_hunter.core.exceptions import AppError
 from job_hunter.core.logging import configure_logging
 from job_hunter.core.security import set_auth_cookies
+from job_hunter.core.store import TTLStore
 from job_hunter.db.session import engine
 from job_hunter.web.routers.admin_auth_router import router as admin_auth_router
 from job_hunter.web.routers.calibration_router import router as calibration_router
@@ -29,9 +30,14 @@ logger = logging.getLogger(__name__)
 async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
     configure_logging(level=settings.log_level, log_format=settings.log_format)
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
+    if not isinstance(getattr(app.state, "store", None), TTLStore):
+        app.state.store = TTLStore()
     try:
         yield
     finally:
+        store = getattr(app.state, "store", None)
+        if isinstance(store, TTLStore):
+            store.clear()
         await app.state.http_client.aclose()
         await engine.dispose()
 
@@ -101,6 +107,7 @@ def create_app() -> FastAPI:
         redoc_url=None if is_production else "/redoc",
         openapi_url=None if is_production else "/openapi.json",
     )
+    application.state.store = TTLStore()
 
     application.add_middleware(
         CORSMiddleware,

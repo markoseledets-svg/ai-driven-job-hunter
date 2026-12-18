@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from job_hunter.core.security import ADMIN_COOKIE_NAME
+from job_hunter.core.store import TTLStore
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
 from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
@@ -104,6 +105,17 @@ async def get_http_client(request: Request) -> AsyncIterator[httpx.AsyncClient]:
 
 
 HttpClientDep = Annotated[httpx.AsyncClient, Depends(get_http_client)]
+
+
+def get_store(request: Request) -> TTLStore:
+    store = getattr(request.app.state, "store", None)
+    if not isinstance(store, TTLStore):
+        store = TTLStore()
+        request.app.state.store = store
+    return store
+
+
+StoreDep = Annotated[TTLStore, Depends(get_store)]
 
 
 def get_telegram_sender(http_client: HttpClientDep) -> TelegramAlertSender:
