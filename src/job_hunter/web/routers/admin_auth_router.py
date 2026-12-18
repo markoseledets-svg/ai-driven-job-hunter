@@ -15,7 +15,12 @@ from job_hunter.schemas.admin_auth_schemas import (
     LoginResponse,
     OtpModel,
 )
-from job_hunter.web.dependencies import AdminAuthServiceDep, RequireAdminDep
+from job_hunter.web.dependencies import (
+    AdminAuthServiceDep,
+    LoginRateLimitDep,
+    OtpRateLimitDep,
+    RequireAdminDep,
+)
 
 router = APIRouter(prefix="/auth", tags=["Admin Auth"])
 
@@ -25,6 +30,7 @@ def login(
     response: Response,
     auth_data: BaseAuthModel,
     service: AdminAuthServiceDep,
+    _: LoginRateLimitDep,
 ) -> LoginResponse:
     token = service.verify_admin_login(auth_data)
     set_auth_cookies(
@@ -43,6 +49,7 @@ def verify_otp(
     response: Response,
     service: AdminAuthServiceDep,
     otp_data: OtpModel,
+    _: OtpRateLimitDep,
     otp_session_token: Annotated[str | None, Cookie(alias=OTP_COOKIE_NAME)] = None,
 ) -> AuthStatusResponse:
     token = service.verify_admin_otp(otp=otp_data.otp, token=otp_session_token)

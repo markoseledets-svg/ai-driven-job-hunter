@@ -13,9 +13,11 @@ from starlette.middleware.base import RequestResponseEndpoint
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import AppError
 from job_hunter.core.logging import configure_logging
+from job_hunter.core.rate_limit import check_rate_limit, extract_client_ip
 from job_hunter.core.security import set_auth_cookies
 from job_hunter.core.store import TTLStore
 from job_hunter.db.session import engine
+from job_hunter.web.dependencies import get_store
 from job_hunter.web.routers.admin_auth_router import router as admin_auth_router
 from job_hunter.web.routers.calibration_router import router as calibration_router
 from job_hunter.web.routers.profile_router import router as profile_router
@@ -42,16 +44,21 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await engine.dispose()
 
 
+def _build_app_error_response(exc: AppError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": exc.code, "message": exc.message}},
+        headers=exc.headers,
+    )
+
+
 async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, AppError):
         return JSONResponse(
             status_code=500,
             content={"error": {"code": "internal_error", "message": "Internal server error"}},
         )
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": {"code": exc.code, "message": exc.message}},
-    )
+    return _build_app_error_response(exc)
 
 
 async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
@@ -109,14 +116,6 @@ def create_app() -> FastAPI:
     )
     application.state.store = TTLStore()
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.allowed_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @application.middleware("http")
     async def sliding_admin_session_middleware(
         request: Request,
@@ -132,6 +131,49 @@ def create_app() -> FastAPI:
                 is_secure=settings.is_production,
             )
         return response
+
+    @application.middleware("http")
+    async def rate_limit_middleware(
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
+        if not settings.rate_limit_enabled:
+            return await call_next(request)
+
+        store = get_store(request)
+        if request.url.path == "/health":
+            scope = "health"
+            max_requests = settings.rate_limit_health_max_requests
+            window_seconds = settings.rate_limit_health_window_seconds
+        else:
+            scope = "general"
+            max_requests = settings.rate_limit_general_max_requests
+            window_seconds = settings.rate_limit_general_window_seconds
+
+        try:
+            client_ip = extract_client_ip(request)
+            result = check_rate_limit(
+                store,
+                scope=scope,
+                client_ip=client_ip,
+                max_requests=max_requests,
+                window_seconds=window_seconds,
+            )
+        except AppError as exc:
+            return _build_app_error_response(exc)
+
+        response = await call_next(request)
+        response.headers.setdefault("X-RateLimit-Limit", str(result.limit))
+        response.headers.setdefault("X-RateLimit-Remaining", str(result.remaining))
+        return response
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     application.add_exception_handler(AppError, _app_error_handler)
     application.add_exception_handler(RequestValidationError, _validation_error_handler)

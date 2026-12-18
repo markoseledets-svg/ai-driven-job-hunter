@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import ServiceUnavailableError, UnauthorizedError
+from job_hunter.core.rate_limit import check_rate_limit, extract_client_ip
 from job_hunter.core.security import ADMIN_COOKIE_NAME
 from job_hunter.core.store import TTLStore
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
@@ -116,6 +117,46 @@ def get_store(request: Request) -> TTLStore:
 
 
 StoreDep = Annotated[TTLStore, Depends(get_store)]
+
+
+def make_rate_limit_dependency(
+    *,
+    scope: str,
+    get_limit: Callable[[], tuple[int, int]],
+) -> Callable[[Request, StoreDep], None]:
+    def _dependency(request: Request, store: StoreDep) -> None:
+        if not settings.rate_limit_enabled:
+            return
+        max_requests, window_seconds = get_limit()
+        client_ip = extract_client_ip(request)
+        check_rate_limit(
+            store,
+            scope=scope,
+            client_ip=client_ip,
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+        )
+
+    return _dependency
+
+
+require_login_rate_limit = make_rate_limit_dependency(
+    scope="auth_login",
+    get_limit=lambda: (
+        settings.rate_limit_auth_login_max_requests,
+        settings.rate_limit_auth_login_window_seconds,
+    ),
+)
+require_otp_rate_limit = make_rate_limit_dependency(
+    scope="auth_otp",
+    get_limit=lambda: (
+        settings.rate_limit_auth_otp_max_requests,
+        settings.rate_limit_auth_otp_window_seconds,
+    ),
+)
+
+LoginRateLimitDep = Annotated[None, Depends(require_login_rate_limit)]
+OtpRateLimitDep = Annotated[None, Depends(require_otp_rate_limit)]
 
 
 def get_telegram_sender(http_client: HttpClientDep) -> TelegramAlertSender:
