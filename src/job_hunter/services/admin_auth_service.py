@@ -44,7 +44,7 @@ class AdminAuthService:
             or not self._otp_session_secret
             or not self._otp_secret
         ):
-            logger.warning("Admin authentication is not configured")
+            logger.warning("Admin authentication is not configured", extra={"category": "auth"})
             raise ServiceUnavailableError()
 
         if not verify_login(
@@ -53,10 +53,16 @@ class AdminAuthService:
             expected_username=self._admin_username,
             expected_hashed_password=self._admin_password_hash,
         ):
-            logger.warning("Admin sign-in rejected: invalid login attempt")
+            logger.warning(
+                "Admin sign-in rejected: invalid login attempt",
+                extra={"category": "auth"},
+            )
             raise UnauthorizedError("Invalid username or password")
 
-        logger.info("Admin primary sign-in succeeded; awaiting 2FA verification")
+        logger.info(
+            "Admin primary sign-in succeeded; awaiting 2FA verification",
+            extra={"category": "auth"},
+        )
         return generate_token(
             self._otp_session_secret,
             salt=OTP_SALT,
@@ -65,7 +71,7 @@ class AdminAuthService:
 
     def verify_admin_otp(self, otp: str, token: str | None) -> str:
         if not self._session_secret or not self._otp_session_secret or not self._otp_secret:
-            logger.warning("Admin authentication is not configured")
+            logger.warning("Admin authentication is not configured", extra={"category": "auth"})
             raise ServiceUnavailableError()
         if (
             not token
@@ -79,16 +85,16 @@ class AdminAuthService:
             is None
             or not verify_otp(otp=otp, otp_secret=self._otp_secret)
         ):
-            logger.warning("Admin 2FA verification failed")
+            logger.warning("Admin 2FA verification failed", extra={"category": "auth"})
             raise UnauthorizedError("Invalid or expired verification code")
 
-        logger.info("Admin 2FA sign-in succeeded")
+        logger.info("Admin 2FA sign-in succeeded", extra={"category": "auth"})
         return generate_token(self._session_secret)
 
     def verify_session(self, session_value: str) -> str | None:
         """Verify an admin session and return a replacement value if refresh is due."""
         if not self._session_secret:
-            logger.warning("Admin authentication is not configured")
+            logger.warning("Admin authentication is not configured", extra={"category": "auth"})
             raise ServiceUnavailableError()
 
         token_age = verify_token(
@@ -97,11 +103,14 @@ class AdminAuthService:
             ttl=self._ttl_seconds,
         )
         if token_age is None:
-            logger.warning("Admin session verification failed")
+            logger.warning("Admin session verification failed", extra={"category": "auth"})
             raise UnauthorizedError("Invalid or expired session")
 
         remaining = self._ttl_seconds - token_age
         if remaining < self._refresh_window_seconds:
-            logger.debug("Admin session entered sliding refresh window")
+            logger.debug(
+                "Admin session entered sliding refresh window",
+                extra={"category": "auth"},
+            )
             return generate_token(self._session_secret)
         return None

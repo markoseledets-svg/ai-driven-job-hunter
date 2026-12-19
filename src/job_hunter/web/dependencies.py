@@ -89,10 +89,10 @@ def verify_telegram_webhook_secret(
     header_value: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
 ) -> None:
     if not settings.telegram_webhook_secret:
-        logger.warning("Telegram webhook is not configured")
+        logger.warning("Telegram webhook is not configured", extra={"category": "auth"})
         raise ServiceUnavailableError()
     if not header_value or not hmac.compare_digest(header_value, settings.telegram_webhook_secret):
-        logger.warning("Telegram webhook authentication failed")
+        logger.warning("Telegram webhook authentication failed", extra={"category": "auth"})
         raise UnauthorizedError("Authentication required")
 
 

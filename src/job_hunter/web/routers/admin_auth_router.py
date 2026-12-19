@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Request, Response
@@ -22,6 +23,7 @@ from job_hunter.web.dependencies import (
     RequireAdminDep,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Admin Auth"])
 
 
@@ -78,6 +80,7 @@ def logout(
 ) -> AuthStatusResponse:
     request.state.refreshed_admin_token = None
     delete_auth_cookies(response=response, is_secure=settings.is_production)
+    logger.info("Admin signed out", extra={"category": "auth"})
     return AuthStatusResponse(authenticated=False)
 
 
