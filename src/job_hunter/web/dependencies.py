@@ -22,6 +22,7 @@ from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.services.calibration_service import CalibrationService
 from job_hunter.services.pipeline_run_service import PipelineRunService
 from job_hunter.services.profile_service import ProfileService
+from job_hunter.services.public_service import PublicService
 from job_hunter.services.telegram_webhook_service import TelegramWebhookService
 from job_hunter.services.vacancy_service import VacancyService
 
@@ -117,6 +118,13 @@ def get_store(request: Request) -> TTLStore:
 
 
 StoreDep = Annotated[TTLStore, Depends(get_store)]
+
+
+def get_public_service(session: DbSessionDep, store: StoreDep) -> PublicService:
+    return PublicService(PipelineRepository(session), store=store)
+
+
+PublicServiceDep = Annotated[PublicService, Depends(get_public_service)]
 
 
 def make_rate_limit_dependency(

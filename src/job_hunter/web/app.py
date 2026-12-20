@@ -26,6 +26,7 @@ from job_hunter.web.dependencies import get_store
 from job_hunter.web.routers.admin_auth_router import router as admin_auth_router
 from job_hunter.web.routers.calibration_router import router as calibration_router
 from job_hunter.web.routers.profile_router import router as profile_router
+from job_hunter.web.routers.public_routes import router as public_router
 from job_hunter.web.routers.runs_router import router as runs_router
 from job_hunter.web.routers.tg_webhook import router as tg_webhook_router
 from job_hunter.web.routers.vacancy_router import router as vacancy_router
@@ -356,6 +357,7 @@ def create_app() -> FastAPI:
     api_router.include_router(profile_router)
     api_router.include_router(runs_router)
     api_router.include_router(tg_webhook_router)
+    api_router.include_router(public_router)
     application.include_router(api_router)
 
     @application.get("/health", tags=["System"])

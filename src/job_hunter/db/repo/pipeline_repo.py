@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, func, select
@@ -6,6 +7,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from job_hunter.db.models import PipelineRun
 from job_hunter.db.repo.base_repo import BaseRepository
 from job_hunter.schemas.pipeline_run_schemas import PipelineRunListQuery
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineRunMetrics:
+    total_runs: int
+    total_fetched: int
+    total_deduped: int
+    total_prefiltered: int
+    total_ai_scored: int
+    total_notified: int
+    total_estimated_tokens: int
 
 
 class PipelineRepository(BaseRepository[PipelineRun]):
@@ -62,3 +74,34 @@ class PipelineRepository(BaseRepository[PipelineRun]):
         )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def get_last_run(self) -> PipelineRun | None:
+        stmt = (
+            select(PipelineRun)
+            .order_by(PipelineRun.started_at.desc(), PipelineRun.id.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def get_run_metrics(self) -> PipelineRunMetrics:
+        stmt = select(
+            func.count(PipelineRun.id).label("total_runs"),
+            func.coalesce(func.sum(PipelineRun.fetched_count), 0).label("total_fetched"),
+            func.coalesce(func.sum(PipelineRun.deduped_count), 0).label("total_deduped"),
+            func.coalesce(func.sum(PipelineRun.prefiltered_count), 0).label("total_prefiltered"),
+            func.coalesce(func.sum(PipelineRun.ai_scored_count), 0).label("total_ai_scored"),
+            func.coalesce(func.sum(PipelineRun.notified_count), 0).label("total_notified"),
+            func.coalesce(func.sum(PipelineRun.estimated_tokens), 0).label(
+                "total_estimated_tokens"
+            ),
+        )
+        row = (await self._session.execute(stmt)).one()
+        return PipelineRunMetrics(
+            total_runs=int(row.total_runs),
+            total_fetched=int(row.total_fetched),
+            total_deduped=int(row.total_deduped),
+            total_prefiltered=int(row.total_prefiltered),
+            total_ai_scored=int(row.total_ai_scored),
+            total_notified=int(row.total_notified),
+            total_estimated_tokens=int(row.total_estimated_tokens),
+        )
