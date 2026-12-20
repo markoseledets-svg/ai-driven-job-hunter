@@ -24,7 +24,11 @@ logger = logging.getLogger(__name__)
 
 async def run_worker(*, mark_seen: bool = True) -> int:
     """Wire dependencies and execute one full job-hunting pipeline run."""
-    configure_logging(level=settings.log_level, log_format=settings.log_format)
+    configure_logging(
+        level=settings.log_level,
+        log_format=settings.log_format,
+        service="worker",
+    )
 
     try:
         async with httpx.AsyncClient() as http_client, async_session_maker() as session:
@@ -78,6 +82,9 @@ async def run_worker(*, mark_seen: bool = True) -> int:
             )
             run = await pipeline.run()
             return 1 if run.status == "failed" else 0
+    except Exception:
+        logger.exception("Worker run crashed with unhandled exception")
+        return 1
     finally:
         await engine.dispose()
 

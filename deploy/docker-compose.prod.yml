@@ -1,0 +1,34 @@
+services:
+  web:
+    build: .
+    container_name: job-hunter-web
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      - fluent-bit
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: "127.0.0.1:24224"
+        fluentd-async: "true"
+        tag: "web.logs"
+
+  fluent-bit:
+    image: cr.fluentbit.io/fluent/fluent-bit:3.2
+    container_name: job-hunter-fluent-bit
+    ports:
+      - "127.0.0.1:24224:24224"
+    environment:
+      AWS_ACCESS_KEY_ID: ${GCS_HMAC_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${GCS_HMAC_SECRET}
+      GCS_LOGS_BUCKET: ${GCS_LOGS_BUCKET}
+      BETTER_STACK_WEB_TOKEN: ${BETTER_STACK_WEB_TOKEN}
+      BETTER_STACK_WEB_INGESTING_HOST: ${BETTER_STACK_WEB_INGESTING_HOST}
+    volumes:
+      - ./deploy/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./deploy/parsers.conf:/fluent-bit/etc/parsers.conf:ro
+      - ./deploy/route_hot.lua:/fluent-bit/etc/route_hot.lua:ro
+    restart: unless-stopped

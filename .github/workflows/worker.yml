@@ -23,7 +23,7 @@ jobs:
   run-worker:
     name: Run Pipeline Worker
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 7
 
     steps:
       - name: Check worker schedule gate
@@ -64,7 +64,10 @@ jobs:
           create_credentials_file: true
 
       - name: Run job-hunter worker
+        id: run_worker
         if: steps.gate.outputs.should_run == 'true'
+        timeout-minutes: 5
+        shell: bash
         env:
           DB_URL: ${{ secrets.DB_URL }}
           ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS || '[]' }}
@@ -83,10 +86,29 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           LOG_FORMAT: "json"
           LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
+          PYTHONUNBUFFERED: "1"
           NO_MARK_SEEN: ${{ inputs.no_mark_seen || false }}
         run: |
+          set -o pipefail
           if [ "${NO_MARK_SEEN}" = "true" ]; then
-            uv run python -m job_hunter.worker --no-mark-seen
+            uv run python -m job_hunter.worker --no-mark-seen 2>&1 | tee worker.log
           else
-            uv run python -m job_hunter.worker
+            uv run python -m job_hunter.worker 2>&1 | tee worker.log
           fi
+
+      - name: Ship worker logs and heartbeat
+        if: always() && steps.gate.outputs.should_run == 'true'
+        timeout-minutes: 1
+        env:
+          GCS_LOGS_BUCKET: ${{ secrets.GCS_LOGS_BUCKET || vars.GCS_LOGS_BUCKET }}
+          BETTER_STACK_ACTIONS_TOKEN: ${{ secrets.BETTER_STACK_ACTIONS_TOKEN }}
+          BETTER_STACK_ACTIONS_INGESTION_URL: ${{ secrets.BETTER_STACK_ACTIONS_INGESTION_URL || vars.BETTER_STACK_ACTIONS_INGESTION_URL }}
+          BETTER_STACK_HEARTBEAT_URL: ${{ secrets.BETTER_STACK_HEARTBEAT_URL }}
+          WORKER_OUTCOME: ${{ steps.run_worker.outcome }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          uv run python -m job_hunter.core.log_shipper \
+            --log-file worker.log \
+            --outcome "${WORKER_OUTCOME}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-url "${GITHUB_RUN_URL}"

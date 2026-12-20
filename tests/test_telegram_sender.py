@@ -244,3 +244,48 @@ async def test_send_vacancies_does_not_retry_400_and_never_logs_token(
     assert result.failed_ids == [v1.id, v2.id]
     assert result.sent_ids == [v3.id]
     assert bot_value not in caplog.text
+
+
+async def test_set_webhook_validates_inputs_and_calls_telegram_api() -> None:
+    import json
+
+    from uuid6 import uuid7
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    webhook_val = f"wh-{uuid7().hex}"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        no_secret_sender = TelegramAlertSender(
+            client=client,
+            bot_token=make_fake_bot_token(),
+        )
+        with pytest.raises(ValueError, match="HTTPS"):
+            await no_secret_sender.set_webhook("http://example.com/api/webhooks/telegram")
+        with pytest.raises(ValueError, match="configuration"):
+            await no_secret_sender.set_webhook("https://example.com/api/webhooks/telegram")
+
+        sender = TelegramAlertSender(
+            client=client,
+            bot_token=make_fake_bot_token(),
+            webhook_secret=webhook_val,
+        )
+        await sender.set_webhook(
+            "https://example.com/api/webhooks/telegram",
+            drop_pending_updates=True,
+        )
+        await sender.delete_webhook(drop_pending_updates=False)
+
+    assert len(calls) == 2
+    assert calls[0][0].endswith("/setWebhook")
+    assert calls[0][1] == {
+        "url": "https://example.com/api/webhooks/telegram",
+        "secret_token": webhook_val,
+        "allowed_updates": ["callback_query"],
+        "drop_pending_updates": True,
+    }
+    assert calls[1][0].endswith("/deleteWebhook")
+    assert calls[1][1] == {"drop_pending_updates": False}

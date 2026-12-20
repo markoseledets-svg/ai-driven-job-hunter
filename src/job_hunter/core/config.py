@@ -58,5 +58,27 @@ class Settings(BaseSettings):
     # cors allowed origins
     allowed_origins: list[str] = ["http://localhost", "http://localhost:8000"]
 
+    # OTP
+    otp_secret: str | None = None
+    otp_session_secret: str | None = None
+    otp_token_ttl: int = 180
+
+    # rate limiting
+    rate_limit_enabled: bool = True
+    rate_limit_general_max_requests: int = 60
+    rate_limit_general_window_seconds: int = 60
+    rate_limit_health_max_requests: int = 1000
+    rate_limit_health_window_seconds: int = 60
+    rate_limit_auth_login_max_requests: int = 5
+    rate_limit_auth_login_window_seconds: int = 900
+    rate_limit_auth_otp_max_requests: int = 5
+    rate_limit_auth_otp_window_seconds: int = 300
+
+    # monitoring and observability
+    better_stack_actions_token: str | None = None
+    better_stack_actions_ingestion_url: str | None = None
+    better_stack_heartbeat_url: str | None = None
+    gcs_logs_bucket: str | None = None
+
 
 settings = Settings()

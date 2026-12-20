@@ -327,6 +327,28 @@ class TelegramAlertSender:
             },
         )
 
+    async def set_webhook(self, url: str, *, drop_pending_updates: bool = False) -> None:
+        cleaned_url = url.strip()
+        if not cleaned_url.startswith("https://"):
+            raise ValueError("Webhook URL must use HTTPS")
+        if not self._webhook_secret:
+            raise ValueError("Telegram webhook configuration is incomplete")
+        await self._call_api(
+            "setWebhook",
+            {
+                "url": cleaned_url,
+                "secret_token": self._webhook_secret,
+                "allowed_updates": ["callback_query"],
+                "drop_pending_updates": drop_pending_updates,
+            },
+        )
+
+    async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
+        await self._call_api(
+            "deleteWebhook",
+            {"drop_pending_updates": drop_pending_updates},
+        )
+
     async def send_vacancies(self, vacancies: Sequence[Vacancy]) -> NotificationResult:
         if not self.is_configured:
             logger.warning("Telegram delivery is not configured; skipping alerts")

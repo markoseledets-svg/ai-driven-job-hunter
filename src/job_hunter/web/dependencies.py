@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import ServiceUnavailableError, UnauthorizedError
+from job_hunter.core.rate_limit import check_rate_limit, extract_client_ip
 from job_hunter.core.security import ADMIN_COOKIE_NAME
+from job_hunter.core.store import TTLStore
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
 from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
@@ -51,6 +53,9 @@ def get_admin_auth_service() -> AdminAuthService:
         session_secret=settings.admin_session_secret,
         ttl_seconds=settings.admin_session_ttl_seconds,
         refresh_window_seconds=settings.admin_session_refresh_window,
+        otp_session_secret=settings.otp_session_secret,
+        otp_secret=settings.otp_secret,
+        otp_token_ttl=settings.otp_token_ttl,
     )
 
 
@@ -84,10 +89,10 @@ def verify_telegram_webhook_secret(
     header_value: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
 ) -> None:
     if not settings.telegram_webhook_secret:
-        logger.warning("Telegram webhook is not configured")
+        logger.warning("Telegram webhook is not configured", extra={"category": "auth"})
         raise ServiceUnavailableError()
     if not header_value or not hmac.compare_digest(header_value, settings.telegram_webhook_secret):
-        logger.warning("Telegram webhook authentication failed")
+        logger.warning("Telegram webhook authentication failed", extra={"category": "auth"})
         raise UnauthorizedError("Authentication required")
 
 
@@ -101,6 +106,57 @@ async def get_http_client(request: Request) -> AsyncIterator[httpx.AsyncClient]:
 
 
 HttpClientDep = Annotated[httpx.AsyncClient, Depends(get_http_client)]
+
+
+def get_store(request: Request) -> TTLStore:
+    store = getattr(request.app.state, "store", None)
+    if not isinstance(store, TTLStore):
+        store = TTLStore()
+        request.app.state.store = store
+    return store
+
+
+StoreDep = Annotated[TTLStore, Depends(get_store)]
+
+
+def make_rate_limit_dependency(
+    *,
+    scope: str,
+    get_limit: Callable[[], tuple[int, int]],
+) -> Callable[[Request, StoreDep], None]:
+    def _dependency(request: Request, store: StoreDep) -> None:
+        if not settings.rate_limit_enabled:
+            return
+        max_requests, window_seconds = get_limit()
+        client_ip = extract_client_ip(request)
+        check_rate_limit(
+            store,
+            scope=scope,
+            client_ip=client_ip,
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+        )
+
+    return _dependency
+
+
+require_login_rate_limit = make_rate_limit_dependency(
+    scope="auth_login",
+    get_limit=lambda: (
+        settings.rate_limit_auth_login_max_requests,
+        settings.rate_limit_auth_login_window_seconds,
+    ),
+)
+require_otp_rate_limit = make_rate_limit_dependency(
+    scope="auth_otp",
+    get_limit=lambda: (
+        settings.rate_limit_auth_otp_max_requests,
+        settings.rate_limit_auth_otp_window_seconds,
+    ),
+)
+
+LoginRateLimitDep = Annotated[None, Depends(require_login_rate_limit)]
+OtpRateLimitDep = Annotated[None, Depends(require_otp_rate_limit)]
 
 
 def get_telegram_sender(http_client: HttpClientDep) -> TelegramAlertSender:
