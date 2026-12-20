@@ -303,7 +303,6 @@ def create_app() -> FastAPI:
     )
     application.state.store = TTLStore()
 
-    
     application.add_middleware(_SlidingAdminSessionMiddleware)
     application.add_middleware(_RateLimitMiddleware)
     application.add_middleware(

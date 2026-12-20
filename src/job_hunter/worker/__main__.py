@@ -82,6 +82,9 @@ async def run_worker(*, mark_seen: bool = True) -> int:
             )
             run = await pipeline.run()
             return 1 if run.status == "failed" else 0
+    except Exception:
+        logger.exception("Worker run crashed with unhandled exception")
+        return 1
     finally:
         await engine.dispose()
 

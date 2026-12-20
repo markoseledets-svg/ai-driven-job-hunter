@@ -74,5 +74,11 @@ class Settings(BaseSettings):
     rate_limit_auth_otp_max_requests: int = 5
     rate_limit_auth_otp_window_seconds: int = 300
 
+    # monitoring and observability
+    better_stack_actions_token: str | None = None
+    better_stack_actions_ingestion_url: str | None = None
+    better_stack_heartbeat_url: str | None = None
+    gcs_logs_bucket: str | None = None
+
 
 settings = Settings()
