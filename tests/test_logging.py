@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from job_hunter.core.config import settings
 from job_hunter.core.logging import (
     ContextFilter,
     JsonFormatter,
@@ -200,3 +201,24 @@ async def test_request_logging_middleware_logs_cancelled_error(
     assert cancel_records[0].levelno == logging.WARNING
     assert cancel_records[0].__dict__["path"] == "/_test-cancel"
     assert isinstance(cancel_records[0].__dict__["duration_ms"], float)
+
+
+async def test_security_headers_middleware_adds_headers_and_hsts_in_prod(
+    monkeypatch: pytest.MonkeyPatch,
+    client: httpx.AsyncClient,
+) -> None:
+    monkeypatch.setattr(settings, "is_production", False)
+    dev_resp = await client.get("/health")
+    assert dev_resp.status_code == 200
+    assert dev_resp.headers["x-content-type-options"] == "nosniff"
+    assert dev_resp.headers["x-frame-options"] == "DENY"
+    assert dev_resp.headers["referrer-policy"] == "no-referrer"
+    assert dev_resp.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+    assert "strict-transport-security" not in dev_resp.headers
+
+    monkeypatch.setattr(settings, "is_production", True)
+    prod_resp = await client.get("/api/auth/me")
+    assert prod_resp.status_code == 401
+    assert prod_resp.headers["x-content-type-options"] == "nosniff"
+    assert prod_resp.headers["x-frame-options"] == "DENY"
+    assert prod_resp.headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"

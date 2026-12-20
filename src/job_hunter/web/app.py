@@ -207,6 +207,35 @@ class _RateLimitMiddleware:
         await self._app(scope, receive, _send_wrapper)
 
 
+class _SecurityHeadersMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        async def _send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("x-content-type-options", "nosniff")
+                headers.setdefault("x-frame-options", "DENY")
+                headers.setdefault("referrer-policy", "no-referrer")
+                headers.setdefault(
+                    "permissions-policy",
+                    "camera=(), microphone=(), geolocation=()",
+                )
+                if settings.is_production:
+                    headers.setdefault(
+                        "strict-transport-security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+            await send(message)
+
+        await self._app(scope, receive, _send_wrapper)
+
+
 class _RequestLoggingMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -312,6 +341,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    application.add_middleware(_SecurityHeadersMiddleware)
     application.add_middleware(_RequestLoggingMiddleware)
 
     application.add_exception_handler(AppError, _app_error_handler)

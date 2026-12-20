@@ -15,8 +15,8 @@ from typing import Any
 
 import google.auth
 import httpx
-from uuid6 import uuid7
 from google.auth.transport.requests import Request as GoogleAuthRequest
+from uuid6 import uuid7
 
 logger = logging.getLogger(__name__)
 
