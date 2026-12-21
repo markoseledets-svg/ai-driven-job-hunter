@@ -1,9 +1,31 @@
 services:
+  caddy:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: job-hunter-caddy
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
   web:
     build: .
     container_name: job-hunter-web
     env_file:
       - .env
+    environment:
+      FORWARDED_ALLOW_IPS: "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -32,3 +54,7 @@ services:
       - ./deploy/parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./deploy/route_hot.lua:/fluent-bit/etc/route_hot.lua:ro
     restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
