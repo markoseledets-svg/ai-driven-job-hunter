@@ -1,8 +1,7 @@
 services:
   caddy:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/markoseledets-svg/ai-driven-job-hunter}-caddy:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: job-hunter-caddy
     environment:
       SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
@@ -18,9 +17,15 @@ services:
       web:
         condition: service_healthy
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   web:
-    build: .
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/markoseledets-svg/ai-driven-job-hunter}-web:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: job-hunter-web
     env_file:
       - .env
@@ -54,6 +59,11 @@ services:
       - ./deploy/parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./deploy/route_hot.lua:/fluent-bit/etc/route_hot.lua:ro
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   caddy_data:

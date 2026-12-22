@@ -1,0 +1,206 @@
+name: Deploy Production
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Existing GHCR tag to deploy/rollback (e.g. sha-abc1234). Leave empty to build and deploy current commit."
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    name: Build & Push Images to GHCR
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.image_tag == '') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
+
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Compute image metadata
+        id: meta
+        env:
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          echo "image_prefix=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${COMMIT_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push web image
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image_prefix }}-web:${{ steps.meta.outputs.image_tag }}
+            ${{ steps.meta.outputs.image_prefix }}-web:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Build and push caddy frontend image
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image_prefix }}-caddy:${{ steps.meta.outputs.image_tag }}
+            ${{ steps.meta.outputs.image_prefix }}-caddy:latest
+          cache-from: type=gha,scope=caddy
+          cache-to: type=gha,mode=max,scope=caddy
+
+  deploy:
+    name: Deploy to GCP VM via OIDC & IAP
+    needs: build-and-push
+    if: >-
+      always() &&
+      ((github.event_name == 'workflow_dispatch' && inputs.image_tag != '') ||
+       needs.build-and-push.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Validate required secrets and resolve image tag
+        env:
+          GCP_CD_WIF_PROVIDER: ${{ secrets.GCP_CD_WIF_PROVIDER }}
+          GCP_CD_SA_EMAIL: ${{ secrets.GCP_CD_SA_EMAIL }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME || vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE || vars.GCP_VM_ZONE }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          BUILD_IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          BUILD_IMAGE_PREFIX: ${{ needs.build-and-push.outputs.image_prefix }}
+          REPO: ${{ github.repository }}
+        run: |
+          missing=()
+          for var_name in GCP_CD_WIF_PROVIDER GCP_CD_SA_EMAIL GCP_PROJECT GCP_VM_NAME GCP_VM_ZONE PROD_ENV_FILE; do
+            if [ -z "${!var_name}" ]; then
+              missing+=("${var_name}")
+            fi
+          done
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required production secrets/vars: ${missing[*]}" >&2
+            exit 1
+          fi
+
+          if [ -n "${INPUT_IMAGE_TAG}" ]; then
+            image_tag="${INPUT_IMAGE_TAG}"
+          else
+            image_tag="${BUILD_IMAGE_TAG}"
+          fi
+
+          if [ -z "${image_tag}" ] || [[ ! "${image_tag}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "ERROR: Invalid or empty IMAGE_TAG." >&2
+            exit 1
+          fi
+
+          if [ -n "${BUILD_IMAGE_PREFIX}" ]; then
+            image_prefix="${BUILD_IMAGE_PREFIX}"
+          else
+            image_prefix="ghcr.io/${REPO,,}"
+          fi
+
+          echo "IMAGE_TAG=${image_tag}" >> "$GITHUB_ENV"
+          echo "GHCR_IMAGE_PREFIX=${image_prefix}" >> "$GITHUB_ENV"
+          echo "Resolved deploy target: ${image_prefix} (${image_tag})"
+
+      - name: Authenticate to Google Cloud via OIDC
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_CD_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_CD_SA_EMAIL }}
+          create_credentials_file: true
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+        with:
+          project_id: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+
+      - name: Sync deploy configs to VM via IAP SSH
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME || vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE || vars.GCP_VM_ZONE }}
+        run: |
+          tar -czf - deploy | gcloud compute ssh "${GCP_VM_NAME}" \
+            --zone="${GCP_VM_ZONE}" \
+            --project="${GCP_PROJECT}" \
+            --tunnel-through-iap \
+            --quiet \
+            -- "mkdir -p /opt/job-hunter && tar -xzf - -C /opt/job-hunter && sed -i 's/\r$//' /opt/job-hunter/deploy/deploy.sh && chmod 700 /opt/job-hunter/deploy/deploy.sh"
+
+      - name: Deliver .env securely to VM via IAP SSH stdin
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME || vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE || vars.GCP_VM_ZONE }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+        run: |
+          printf '%s\n' "${PROD_ENV_FILE}" | gcloud compute ssh "${GCP_VM_NAME}" \
+            --zone="${GCP_VM_ZONE}" \
+            --project="${GCP_PROJECT}" \
+            --tunnel-through-iap \
+            --quiet \
+            -- 'umask 077 && tr -d "\r" > /opt/job-hunter/.env.tmp && test -s /opt/job-hunter/.env.tmp && mv -f /opt/job-hunter/.env.tmp /opt/job-hunter/.env && chmod 600 /opt/job-hunter/.env'
+
+      - name: Run deploy script on VM via IAP SSH
+        env:
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT || vars.GCP_PROJECT }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME || vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE || vars.GCP_VM_ZONE }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "${GITHUB_TOKEN}" | gcloud compute ssh "${GCP_VM_NAME}" \
+            --zone="${GCP_VM_ZONE}" \
+            --project="${GCP_PROJECT}" \
+            --tunnel-through-iap \
+            --quiet \
+            -- "IMAGE_TAG='${IMAGE_TAG}' GHCR_IMAGE_PREFIX='${GHCR_IMAGE_PREFIX}' GHCR_USER='${GITHUB_ACTOR}' /opt/job-hunter/deploy/deploy.sh"
