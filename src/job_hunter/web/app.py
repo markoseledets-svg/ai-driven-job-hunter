@@ -159,7 +159,7 @@ def create_app() -> FastAPI:
     application.include_router(api_router)
 
     @application.get("/health", tags=["System"])
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         return {"status": "ok"}
 
     return application

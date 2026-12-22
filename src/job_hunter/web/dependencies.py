@@ -85,6 +85,7 @@ def require_admin(
     refreshed = service.verify_session(admin_session_token)
     if refreshed is not None:
         request.state.refreshed_admin_token = refreshed
+        request.state.refreshed_admin_check = service.is_session_active
 
 
 get_vacancy_service = get_service(VacancyRepository, VacancyService)

@@ -285,3 +285,25 @@ async def test_body_size_limit_rejects_oversized_payload_and_long_otp_input(
     long_otp_resp = await client.post("/api/auth/verify-otp", json={"otp": "1" * 40})
     assert long_otp_resp.status_code == 422
     assert long_otp_resp.json()["error"]["code"] == "validation_error"
+
+
+async def test_chunked_oversized_body_returns_413_not_500(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    from collections.abc import AsyncIterator
+
+    _install_fake_clock(api_app)
+
+    async def _chunked_body() -> AsyncIterator[bytes]:
+        chunk = b"x" * 300_000
+        for _ in range(4):
+            yield chunk
+
+    resp = await client.post(
+        "/api/auth/login",
+        content=_chunked_body(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+    assert resp.json()["error"]["code"] == "payload_too_large"

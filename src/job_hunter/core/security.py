@@ -9,6 +9,8 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from fastapi import Response
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
+from job_hunter.core.exceptions import TooManyRequestsError
+
 logger = logging.getLogger(__name__)
 
 ADMIN_COOKIE_NAME = "admin_session_token"
@@ -31,14 +33,25 @@ def hash_password(raw_password: str) -> str:
 
 
 def verify_hashes(raw_password: str, password_hash: str) -> bool:
+    acquired = _ARGON2_SEMAPHORE.acquire(timeout=0.5)
+    if not acquired:
+        logger.warning(
+            "Authentication verification concurrency limit reached",
+            extra={"category": "auth"},
+        )
+        raise TooManyRequestsError(
+            "Authentication temporarily busy, please retry shortly",
+            retry_after=2,
+        )
     try:
-        with _ARGON2_SEMAPHORE:
-            hs.verify(hash=password_hash, password=raw_password)
+        hs.verify(hash=password_hash, password=raw_password)
     except VerifyMismatchError:
         return False
     except (VerificationError, InvalidHashError):
-        logger.warning("Invalid Argon2 format during verification")
+        logger.warning("Invalid Argon2 format during verification", extra={"category": "auth"})
         return False
+    finally:
+        _ARGON2_SEMAPHORE.release()
     return True
 
 

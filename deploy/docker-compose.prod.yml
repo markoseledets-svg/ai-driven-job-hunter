@@ -62,6 +62,9 @@ services:
       RATE_LIMIT_AUTH_OTP_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_OTP_WINDOW_SECONDS:-300}
     networks:
       - web_edge
+    # Mount Supabase prod-ca-2021.crt read-only when enabling DB_SSL_ROOT_CERT=/app/certs/supabase-ca.crt:
+    # volumes:
+    #   - ./certs:/app/certs:ro
     depends_on:
       - fluent-bit
     restart: unless-stopped

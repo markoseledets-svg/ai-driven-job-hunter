@@ -22,8 +22,8 @@ _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAX_REQUEST_BODY_BYTES = 1_048_576  # 1 MiB
 
 
-class _BodyTooLargeError(Exception):
-    pass
+class _BodyTooLargeError(BaseException):
+    """Bypass FastAPI's broad `except Exception` body parsing wrapper to return HTTP 413."""
 
 
 def build_app_error_response(exc: AppError) -> JSONResponse:
@@ -62,7 +62,12 @@ class SlidingAdminSessionMiddleware:
             if message["type"] == "http.response.start" and int(message["status"]) < 400:
                 state = scope.get("state", {})
                 refreshed_token = state.get("refreshed_admin_token")
-                if isinstance(refreshed_token, str) and refreshed_token:
+                is_active = state.get("refreshed_admin_check")
+                if (
+                    isinstance(refreshed_token, str)
+                    and refreshed_token
+                    and (not callable(is_active) or is_active(refreshed_token))
+                ):
                     temp_response = Response()
                     set_auth_cookies(
                         response=temp_response,

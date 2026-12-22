@@ -33,7 +33,16 @@ def build_db_connection(
         connect_args["ssl"] = ssl.create_default_context(cafile=ca_path)
         return clean_url, connect_args
 
-    if "ssl" not in url.query and "sslmode" not in url.query:
+    if "sslmode" in url.query:
+        raw_sslmode = url.query["sslmode"]
+        sslmode_val = raw_sslmode[0] if isinstance(raw_sslmode, tuple) else raw_sslmode
+        clean_url = url.set(query={k: v for k, v in url.query.items() if k != "sslmode"})
+        if "ssl" not in clean_url.query and isinstance(sslmode_val, str) and sslmode_val.strip():
+            mode = sslmode_val.strip().lower()
+            connect_args["ssl"] = False if mode == "disable" else mode
+        return clean_url, connect_args
+
+    if "ssl" not in url.query:
         connect_args["ssl"] = "require"
     return db_url, connect_args
 

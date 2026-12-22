@@ -71,6 +71,7 @@ jobs:
         shell: bash
         env:
           DB_URL: ${{ secrets.DB_URL }}
+          DB_SSL_ROOT_CERT: ${{ vars.DB_SSL_ROOT_CERT || '' }}
           ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS || '[]' }}
           IMAP_USER: ${{ secrets.IMAP_USER }}
           IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}

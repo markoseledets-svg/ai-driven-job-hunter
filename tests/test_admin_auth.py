@@ -316,27 +316,77 @@ async def test_sliding_refresh_updates_cookie_and_logout_does_not_overwrite(
     me_resp = await client.get("/api/auth/me")
     assert me_resp.status_code == 200
     assert f"{ADMIN_COOKIE_NAME}=" in me_resp.headers.get("set-cookie", "")
-    rotated_cookie = me_resp.cookies.get(ADMIN_COOKIE_NAME)
-    assert rotated_cookie is not None
-    assert rotated_cookie != original_cookie
+    assert "Max-Age=3600" in me_resp.headers.get("set-cookie", "")
+    refreshed_cookie = me_resp.cookies.get(ADMIN_COOKIE_NAME)
+    assert refreshed_cookie is not None
 
-    # Old rotated session must be revoked server-side.
+    # Parallel request carrying the previous cookie still succeeds (same sid kept).
     client.cookies.clear()
     client.cookies.set(ADMIN_COOKIE_NAME, original_cookie)
-    assert (await client.get("/api/auth/me")).status_code == 401
+    assert (await client.get("/api/auth/me")).status_code == 200
 
     # Logout on an aging token must delete the cookie, not refresh it, and revoke server-side.
     client.cookies.clear()
-    client.cookies.set(ADMIN_COOKIE_NAME, rotated_cookie)
+    client.cookies.set(ADMIN_COOKIE_NAME, refreshed_cookie)
     logout_resp = await client.post("/api/auth/logout")
     assert logout_resp.status_code == 200
     set_cookies = logout_resp.headers.get_list("set-cookie")
     assert len(set_cookies) == 1
     assert "Max-Age=0" in set_cookies[0] or f'{ADMIN_COOKIE_NAME}=""' in set_cookies[0]
 
+    # Both the previous and refreshed cookies must now be rejected.
     client.cookies.clear()
-    client.cookies.set(ADMIN_COOKIE_NAME, rotated_cookie)
+    client.cookies.set(ADMIN_COOKIE_NAME, original_cookie)
     assert (await client.get("/api/auth/me")).status_code == 401
+    client.cookies.clear()
+    client.cookies.set(ADMIN_COOKIE_NAME, refreshed_cookie)
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_sliding_refresh_skips_cookie_when_revoked_mid_request(
+    monkeypatch: pytest.MonkeyPatch,
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    from fastapi import Request
+
+    from job_hunter.web.dependencies import RequireAdminDep
+
+    signing_val = _rand_str("sign")
+    real_verify = verify_token_payload
+
+    def _aged_token(
+        *,
+        token_secret: str,
+        token: str,
+        ttl: int,
+        salt: str = "job-hunter-admin-session",
+        expected_scope: str = "admin",
+    ) -> tuple[float, dict[str, object]] | None:
+        result = real_verify(
+            token_secret=token_secret,
+            token=token,
+            ttl=ttl,
+            salt=salt,
+            expected_scope=expected_scope,
+        )
+        if result is None:
+            return None
+        return 3000.0, result[1]
+
+    monkeypatch.setattr("job_hunter.services.admin_auth_service.verify_token_payload", _aged_token)
+    service = _make_auth_service(_rand_str("pw"), session_secret=signing_val)
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+
+    @api_app.get("/_test-race-revoke")
+    def _race(request: Request, _: RequireAdminDep) -> dict[str, bool]:
+        service.revoke_session(request.cookies.get(ADMIN_COOKIE_NAME))
+        return {"ok": True}
+
+    client.cookies.set(ADMIN_COOKIE_NAME, service.issue_session())
+    resp = await client.get("/_test-race-revoke")
+    assert resp.status_code == 200
+    assert "set-cookie" not in resp.headers
 
 
 async def test_global_error_handlers_sanitize_validation_and_500_errors(
