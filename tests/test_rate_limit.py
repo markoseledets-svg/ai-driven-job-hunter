@@ -229,3 +229,59 @@ async def test_cors_headers_present_on_429_and_preflight_skips_limit(
     blocked = await client.get("/api/auth/me", headers={"Origin": "http://localhost"})
     assert blocked.status_code == 429
     assert blocked.headers["access-control-allow-origin"] == "http://localhost"
+
+
+async def test_ipv6_addresses_in_same_slash64_share_bucket_and_ipv4_mapped_normalizes(
+    monkeypatch: pytest.MonkeyPatch,
+    api_app: FastAPI,
+) -> None:
+    _install_fake_clock(api_app)
+    monkeypatch.setattr(settings, "rate_limit_general_max_requests", 2)
+    monkeypatch.setattr(settings, "rate_limit_general_window_seconds", 60)
+
+    app_v6_a = _OverrideClientIPASGI(api_app, ("2001:db8:abcd:1::1", 1001))
+    app_v6_b = _OverrideClientIPASGI(api_app, ("2001:db8:abcd:1::ff", 1002))
+    app_v4 = _OverrideClientIPASGI(api_app, ("203.0.113.10", 1003))
+    app_v4_mapped = _OverrideClientIPASGI(api_app, ("::ffff:203.0.113.10", 1004))
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_v6_a), base_url="http://testserver"
+        ) as c_a,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_v6_b), base_url="http://testserver"
+        ) as c_b,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_v4), base_url="http://testserver"
+        ) as c_v4,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_v4_mapped), base_url="http://testserver"
+        ) as c_mapped,
+    ):
+        assert (await c_a.get("/api/auth/me")).status_code == 401
+        assert (await c_b.get("/api/auth/me")).status_code == 401
+        assert (await c_a.get("/api/auth/me")).status_code == 429
+
+        assert (await c_v4.get("/api/auth/me")).status_code == 401
+        assert (await c_mapped.get("/api/auth/me")).status_code == 401
+        assert (await c_v4.get("/api/auth/me")).status_code == 429
+
+
+async def test_body_size_limit_rejects_oversized_payload_and_long_otp_input(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    _install_fake_clock(api_app)
+
+    oversized = "a" * (1_048_576 + 10)
+    big_resp = await client.post(
+        "/api/auth/login",
+        content=oversized,
+        headers={"Content-Type": "application/json"},
+    )
+    assert big_resp.status_code == 413
+    assert big_resp.json()["error"]["code"] == "payload_too_large"
+
+    long_otp_resp = await client.post("/api/auth/verify-otp", json={"otp": "1" * 40})
+    assert long_otp_resp.status_code == 422
+    assert long_otp_resp.json()["error"]["code"] == "validation_error"

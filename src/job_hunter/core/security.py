@@ -1,5 +1,6 @@
 import hmac
 import logging
+import threading
 import time
 
 import pyotp
@@ -17,6 +18,8 @@ OTP_SALT = "job-hunter-admin-otp"
 OTP_SCOPE = "otp"
 
 hs = PasswordHasher()
+# Bound concurrent Argon2id verifications (64 MiB each) to prevent memory/CPU DoS.
+_ARGON2_SEMAPHORE = threading.BoundedSemaphore(4)
 
 
 def get_serializer(token_secret: str, *, salt: str = _SESSION_SALT) -> URLSafeTimedSerializer:
@@ -29,7 +32,8 @@ def hash_password(raw_password: str) -> str:
 
 def verify_hashes(raw_password: str, password_hash: str) -> bool:
     try:
-        hs.verify(hash=password_hash, password=raw_password)
+        with _ARGON2_SEMAPHORE:
+            hs.verify(hash=password_hash, password=raw_password)
     except VerifyMismatchError:
         return False
     except (VerificationError, InvalidHashError):

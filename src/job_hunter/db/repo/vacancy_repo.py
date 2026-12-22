@@ -13,6 +13,8 @@ from job_hunter.db.models import Vacancy
 from job_hunter.db.repo.base_repo import BaseRepository
 from job_hunter.schemas.vacancy_schemas import SortOrder, VacancyListQuery, VacancySortBy
 
+_DEDUP_CHUNK_SIZE = 5000
+
 
 class VacancyRepository(BaseRepository[Vacancy]):
     def __init__(self, session: AsyncSession) -> None:
@@ -28,15 +30,30 @@ class VacancyRepository(BaseRepository[Vacancy]):
             return set(), set()
 
         cutoff = datetime.now(UTC) - timedelta(days=lookback_days)
-        stmt = select(Vacancy.canonical_url, Vacancy.dedup_hash).where(
-            Vacancy.fetched_at >= cutoff,
-            or_(
-                Vacancy.canonical_url.in_(urls),
-                Vacancy.dedup_hash.in_(hashes),
-            ),
-        )
-        rows = (await self._session.execute(stmt)).all()
-        return {row[0] for row in rows}, {row[1] for row in rows}
+        url_list = list(urls)
+        hash_list = list(hashes)
+        max_len = max(len(url_list), len(hash_list))
+        existing_urls: set[str] = set()
+        existing_hashes: set[str] = set()
+
+        # Chunk IN (...) lists to stay safely below asyncpg's 32,767 bind-parameter limit.
+        for start in range(0, max_len, _DEDUP_CHUNK_SIZE):
+            url_chunk = url_list[start : start + _DEDUP_CHUNK_SIZE]
+            hash_chunk = hash_list[start : start + _DEDUP_CHUNK_SIZE]
+            predicates: list[ColumnElement[bool]] = []
+            if url_chunk:
+                predicates.append(Vacancy.canonical_url.in_(url_chunk))
+            if hash_chunk:
+                predicates.append(Vacancy.dedup_hash.in_(hash_chunk))
+            stmt = select(Vacancy.canonical_url, Vacancy.dedup_hash).where(
+                Vacancy.fetched_at >= cutoff,
+                or_(*predicates),
+            )
+            rows = (await self._session.execute(stmt)).all()
+            existing_urls.update(row[0] for row in rows)
+            existing_hashes.update(row[1] for row in rows)
+
+        return existing_urls, existing_hashes
 
     async def list_new_for_scoring(self, limit: int) -> list[Vacancy]:
         stmt = (
