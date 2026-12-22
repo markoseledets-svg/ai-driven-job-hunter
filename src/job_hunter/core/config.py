@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     admin_session_secret: str | None = None
     admin_session_ttl_seconds: int = 3600
     admin_session_refresh_window: int = 1800
+    admin_session_max_lifetime_seconds: int = 86_400
 
     # env
     is_production: bool = False
@@ -63,6 +64,7 @@ class Settings(BaseSettings):
     otp_secret: str | None = None
     otp_session_secret: str | None = None
     otp_token_ttl: int = 180
+    otp_max_attempts_per_token: int = 5
 
     # rate limiting
     rate_limit_enabled: bool = True

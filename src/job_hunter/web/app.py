@@ -43,12 +43,17 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
     if not isinstance(getattr(app.state, "store", None), TTLStore):
         app.state.store = TTLStore()
+    if not isinstance(getattr(app.state, "auth_store", None), TTLStore):
+        app.state.auth_store = TTLStore(maxsize=1000)
     try:
         yield
     finally:
         store = getattr(app.state, "store", None)
         if isinstance(store, TTLStore):
             store.clear()
+        auth_store = getattr(app.state, "auth_store", None)
+        if isinstance(auth_store, TTLStore):
+            auth_store.clear()
         await app.state.http_client.aclose()
         await engine.dispose()
 
@@ -121,6 +126,7 @@ def create_app() -> FastAPI:
         openapi_url=None if is_production else "/openapi.json",
     )
     application.state.store = TTLStore()
+    application.state.auth_store = TTLStore(maxsize=1000)
 
     # Pure ASGI middlewares avoid BaseHTTPMiddleware task-group quirks on cancellation.
     # Starlette executes middlewares in reverse registration order (last = outermost).

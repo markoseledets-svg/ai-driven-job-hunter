@@ -17,7 +17,7 @@ from sqlalchemy.pool import NullPool
 from uuid6 import uuid7
 
 from job_hunter.core.config import settings
-from job_hunter.core.security import ADMIN_COOKIE_NAME, generate_token, hash_password
+from job_hunter.core.security import ADMIN_COOKIE_NAME, hash_password
 from job_hunter.db.base import Base
 from job_hunter.db.models import CalibrationExample, CandidateProfile, PipelineRun, Vacancy
 from job_hunter.schemas.vacancy_schemas import RawVacancy
@@ -135,7 +135,7 @@ def auth_db_client(
         refresh_window_seconds=1800,
     )
     api_app.dependency_overrides[get_admin_auth_service] = lambda: service
-    db_client.cookies.set(ADMIN_COOKIE_NAME, generate_token(signing_val))
+    db_client.cookies.set(ADMIN_COOKIE_NAME, service.issue_session())
     return db_client
 
 

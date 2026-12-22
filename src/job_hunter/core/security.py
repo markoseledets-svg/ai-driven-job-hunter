@@ -58,9 +58,32 @@ def generate_token(
     *,
     salt: str = _SESSION_SALT,
     scope: str = "admin",
+    jti: str | None = None,
 ) -> str:
     serializer = get_serializer(token_secret, salt=salt)
-    return serializer.dumps({"scope": scope})
+    payload: dict[str, str] = {"scope": scope}
+    if jti is not None:
+        payload["jti"] = jti
+    return serializer.dumps(payload)
+
+
+def verify_token_payload(
+    token_secret: str,
+    token: str,
+    ttl: int,
+    *,
+    salt: str = _SESSION_SALT,
+    expected_scope: str = "admin",
+) -> tuple[float, dict[str, object]] | None:
+    serializer = get_serializer(token_secret, salt=salt)
+    try:
+        payload, issued_at = serializer.loads(token, max_age=ttl, return_timestamp=True)
+    except (SignatureExpired, BadSignature):
+        return None
+    if not isinstance(payload, dict) or payload.get("scope") != expected_scope:
+        return None
+    age = max(0.0, time.time() - float(issued_at.timestamp()))
+    return age, payload
 
 
 def verify_token(
@@ -71,14 +94,14 @@ def verify_token(
     salt: str = _SESSION_SALT,
     expected_scope: str = "admin",
 ) -> float | None:
-    serializer = get_serializer(token_secret, salt=salt)
-    try:
-        payload, issued_at = serializer.loads(token, max_age=ttl, return_timestamp=True)
-    except (SignatureExpired, BadSignature):
-        return None
-    if not isinstance(payload, dict) or payload.get("scope") != expected_scope:
-        return None
-    return max(0.0, time.time() - float(issued_at.timestamp()))
+    verified = verify_token_payload(
+        token_secret=token_secret,
+        token=token,
+        ttl=ttl,
+        salt=salt,
+        expected_scope=expected_scope,
+    )
+    return verified[0] if verified is not None else None
 
 
 def set_auth_cookies(
@@ -115,12 +138,28 @@ def delete_auth_cookies(
     )
 
 
-def verify_otp(otp: str, otp_secret: str) -> bool:
+def verify_otp_step(
+    otp: str,
+    otp_secret: str,
+    *,
+    now: float | None = None,
+    valid_window: int = 1,
+) -> int | None:
+    """Verify a 6-digit TOTP code and return its matched 30-second time step, or None."""
     clean_otp = otp.strip().replace(" ", "")
     if not clean_otp.isdigit() or len(clean_otp) != 6:
-        return False
+        return None
+    base_step = int((now if now is not None else time.time()) // 30)
     try:
-        return pyotp.TOTP(otp_secret).verify(clean_otp, valid_window=1)
+        totp = pyotp.TOTP(otp_secret)
+        for offset in range(-valid_window, valid_window + 1):
+            candidate_step = base_step + offset
+            if hmac.compare_digest(totp.at(candidate_step * 30), clean_otp):
+                return candidate_step
     except (ValueError, TypeError):
         logger.warning("Invalid TOTP configuration format during verification")
-        return False
+    return None
+
+
+def verify_otp(otp: str, otp_secret: str) -> bool:
+    return verify_otp_step(otp, otp_secret) is not None
