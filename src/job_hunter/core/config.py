@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     # Database
     db_url: str
     test_db_url: str | None = None
+    db_ssl_root_cert: str | None = None
 
     # db pool
     pool_size: int = 5

@@ -1,6 +1,7 @@
 import asyncio
 import imaplib
 import logging
+import ssl
 
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.sources.base import BaseJobSource
@@ -36,7 +37,12 @@ class ImapEmailSource(BaseJobSource):
 
     def _fetch_unseen_sync(self, user: str, password: str) -> list[bytes]:
         mails: list[bytes] = []
-        with imaplib.IMAP4_SSL(self._host, self._port, timeout=self._timeout) as client:
+        with imaplib.IMAP4_SSL(
+            self._host,
+            self._port,
+            ssl_context=ssl.create_default_context(),
+            timeout=self._timeout,
+        ) as client:
             client.login(user, password)
             client.select(self._mailbox)
             status, data = client.uid("search", "UNSEEN")
@@ -69,6 +75,9 @@ class ImapEmailSource(BaseJobSource):
         vacancies: list[RawVacancy] = []
         if not self._user or not self._password:
             logger.warning("IMAP auth config missing; skipping %s", self.source_name)
+            return []
+        if not self._allowed_emails:
+            logger.warning("IMAP allowed senders list is empty; skipping %s", self.source_name)
             return []
         raw_messages = await asyncio.to_thread(self._fetch_unseen_sync, self._user, self._password)
         for msg_bytes in raw_messages:

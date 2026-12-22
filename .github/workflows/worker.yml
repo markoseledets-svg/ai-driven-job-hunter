@@ -48,10 +48,11 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
       - name: Install production dependencies
+        id: install_deps
         if: steps.gate.outputs.should_run == 'true'
         run: uv sync --frozen --no-dev
 
@@ -97,7 +98,7 @@ jobs:
           fi
 
       - name: Ship worker logs and heartbeat
-        if: always() && steps.gate.outputs.should_run == 'true'
+        if: always() && steps.gate.outputs.should_run == 'true' && steps.install_deps.outcome == 'success'
         timeout-minutes: 1
         env:
           GCS_LOGS_BUCKET: ${{ secrets.GCS_LOGS_BUCKET || vars.GCS_LOGS_BUCKET }}
