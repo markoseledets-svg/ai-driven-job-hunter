@@ -91,9 +91,9 @@ jobs:
         run: |
           set -o pipefail
           if [ "${NO_MARK_SEEN}" = "true" ]; then
-            uv run python -m job_hunter.worker --no-mark-seen 2>&1 | tee worker.log
+            uv run --no-sync python -m job_hunter.worker --no-mark-seen 2>&1 | tee worker.log
           else
-            uv run python -m job_hunter.worker 2>&1 | tee worker.log
+            uv run --no-sync python -m job_hunter.worker 2>&1 | tee worker.log
           fi
 
       - name: Ship worker logs and heartbeat
@@ -107,7 +107,7 @@ jobs:
           WORKER_OUTCOME: ${{ steps.run_worker.outcome }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          uv run python -m job_hunter.core.log_shipper \
+          uv run --no-sync python -m job_hunter.core.log_shipper \
             --log-file worker.log \
             --outcome "${WORKER_OUTCOME}" \
             --run-id "${GITHUB_RUN_ID}" \

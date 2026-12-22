@@ -65,6 +65,13 @@ def test_parse_log_file_handles_json_raw_lines_missing_file_and_failure_outcome(
     assert events[3]["level"] == "ERROR"
     assert events[3]["outcome"] == "failure"
 
+    # Non-JSON output on a successful run is downgraded to WARNING instead of ERROR.
+    success_events = parse_log_file(log_file, outcome="success", now=now)
+    assert len(success_events) == 3
+    assert success_events[0]["level"] == "INFO"
+    assert success_events[1]["level"] == "WARNING"
+    assert success_events[2]["level"] == "WARNING"
+
 
 def test_should_route_to_betterstack_filters_levels_auth_and_failed_health() -> None:
     assert should_route_to_betterstack({"level": "INFO", "category": "worker"}) is False
