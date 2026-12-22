@@ -101,3 +101,34 @@ jobs:
 
       - name: Run Semgrep scan
         run: semgrep scan --config p/python --config p/security-audit --config p/secrets --error --metrics=off .
+
+  frontend-check:
+    name: Frontend Typecheck, Build & Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Vite production build
+        run: npm run build
+
+      - name: Run npm dependency audit
+        run: npm audit --omit=dev --audit-level=high

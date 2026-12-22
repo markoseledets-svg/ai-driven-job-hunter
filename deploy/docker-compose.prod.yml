@@ -1,8 +1,7 @@
 services:
   caddy:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/markoseledets-svg/ai-driven-job-hunter}-caddy:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: job-hunter-caddy
     environment:
       SITE_ADDRESS: "${SITE_ADDRESS:?Set SITE_ADDRESS to your production domain (or :80 for local smoke test)}"
@@ -21,9 +20,15 @@ services:
       web:
         condition: service_healthy
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   web:
-    build: .
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/markoseledets-svg/ai-driven-job-hunter}-web:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: job-hunter-web
     # Explicit allowlist prevents worker/log-shipper secrets in .env from leaking into web.
     # In .env, wrap ADMIN_USER_PASSWORD_HASH in single quotes so Compose does not interpolate $.
@@ -93,6 +98,11 @@ services:
     networks:
       - logging_internal
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   web_edge:
