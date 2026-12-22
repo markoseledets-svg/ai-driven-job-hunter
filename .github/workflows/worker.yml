@@ -48,10 +48,11 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
       - name: Install production dependencies
+        id: install_deps
         if: steps.gate.outputs.should_run == 'true'
         run: uv sync --frozen --no-dev
 
@@ -70,6 +71,7 @@ jobs:
         shell: bash
         env:
           DB_URL: ${{ secrets.DB_URL }}
+          DB_SSL_ROOT_CERT: ${{ vars.DB_SSL_ROOT_CERT || '' }}
           ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS || '[]' }}
           IMAP_USER: ${{ secrets.IMAP_USER }}
           IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
@@ -91,13 +93,13 @@ jobs:
         run: |
           set -o pipefail
           if [ "${NO_MARK_SEEN}" = "true" ]; then
-            uv run python -m job_hunter.worker --no-mark-seen 2>&1 | tee worker.log
+            uv run --no-sync python -m job_hunter.worker --no-mark-seen 2>&1 | tee worker.log
           else
-            uv run python -m job_hunter.worker 2>&1 | tee worker.log
+            uv run --no-sync python -m job_hunter.worker 2>&1 | tee worker.log
           fi
 
       - name: Ship worker logs and heartbeat
-        if: always() && steps.gate.outputs.should_run == 'true'
+        if: always() && steps.gate.outputs.should_run == 'true' && steps.install_deps.outcome == 'success'
         timeout-minutes: 1
         env:
           GCS_LOGS_BUCKET: ${{ secrets.GCS_LOGS_BUCKET || vars.GCS_LOGS_BUCKET }}
@@ -107,7 +109,7 @@ jobs:
           WORKER_OUTCOME: ${{ steps.run_worker.outcome }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          uv run python -m job_hunter.core.log_shipper \
+          uv run --no-sync python -m job_hunter.core.log_shipper \
             --log-file worker.log \
             --outcome "${WORKER_OUTCOME}" \
             --run-id "${GITHUB_RUN_ID}" \

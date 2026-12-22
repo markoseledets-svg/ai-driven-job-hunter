@@ -40,6 +40,11 @@ class ConflictError(AppError):
         super().__init__(status_code=409, code="conflict", message=message)
 
 
+class PayloadTooLargeError(AppError):
+    def __init__(self, message: str = "Request payload too large") -> None:
+        super().__init__(status_code=413, code="payload_too_large", message=message)
+
+
 class TooManyRequestsError(AppError):
     def __init__(
         self,

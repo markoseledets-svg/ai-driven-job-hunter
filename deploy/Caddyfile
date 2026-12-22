@@ -1,14 +1,16 @@
-# Set SITE_ADDRESS to your domain (e.g. jobs.example.com) in production
+# Set SITE_ADDRESS to your production domain (e.g. jobs.example.com)
 # for automatic Let's Encrypt HTTPS and HTTP -> HTTPS redirect.
-# Defaults to :80 for local or IP-only smoke testing.
-{$SITE_ADDRESS::80} {
+{$SITE_ADDRESS} {
 	encode zstd gzip
 
 	@backend {
-		path /api /api/* /health /docs /docs/* /redoc /openapi.json
+		path /api /api/* /health
 	}
 
 	handle @backend {
+		request_body {
+			max_size 1MB
+		}
 		reverse_proxy web:8000
 	}
 
@@ -20,6 +22,8 @@
 			X-Frame-Options "DENY"
 			Referrer-Policy "no-referrer"
 			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		}
 
 		@hashed_assets {

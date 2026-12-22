@@ -76,8 +76,14 @@ def verify_otp(
 def logout(
     request: Request,
     response: Response,
+    service: AdminAuthServiceDep,
     _: RequireAdminDep,
+    admin_session_token: Annotated[str | None, Cookie(alias=ADMIN_COOKIE_NAME)] = None,
 ) -> AuthStatusResponse:
+    refreshed = getattr(request.state, "refreshed_admin_token", None)
+    service.revoke_session(admin_session_token)
+    if isinstance(refreshed, str):
+        service.revoke_session(refreshed)
     request.state.refreshed_admin_token = None
     delete_auth_cookies(response=response, is_secure=settings.is_production)
     logger.info("Admin signed out", extra={"category": "auth"})

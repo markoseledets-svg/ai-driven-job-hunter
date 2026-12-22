@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import math
 from dataclasses import dataclass
@@ -17,6 +18,19 @@ class RateLimitResult:
     retry_after: int
 
 
+def normalize_client_ip(host: str) -> str:
+    """Normalize IPv4-mapped IPv6 to IPv4 and aggregate IPv6 addresses to /64 subnets."""
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{parsed}/64", strict=False))
+    return str(parsed)
+
+
 def extract_client_ip(request: Request) -> str:
     """Extract the client host IP from the ASGI connection without trusting raw proxy headers."""
     host = request.client.host.strip() if request.client and request.client.host else ""
@@ -28,7 +42,7 @@ def extract_client_ip(request: Request) -> str:
             extra={"category": category, "path": request.url.path},
         )
         raise BadRequestError("Client IP address is required")
-    return host
+    return normalize_client_ip(host)
 
 
 def check_rate_limit(

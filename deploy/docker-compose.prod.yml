@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: job-hunter-caddy
     environment:
-      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
+      SITE_ADDRESS: "${SITE_ADDRESS:?Set SITE_ADDRESS to your production domain (or :80 for local smoke test)}"
     ports:
       - "80:80"
       - "443:443"
@@ -14,6 +14,9 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      web_edge:
+        ipv4_address: 172.28.0.10
     depends_on:
       web:
         condition: service_healthy
@@ -22,12 +25,46 @@ services:
   web:
     build: .
     container_name: job-hunter-web
-    env_file:
-      - .env
+    # Explicit allowlist prevents worker/log-shipper secrets in .env from leaking into web.
+    # In .env, wrap ADMIN_USER_PASSWORD_HASH in single quotes so Compose does not interpolate $.
     environment:
-      FORWARDED_ALLOW_IPS: "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-    ports:
-      - "127.0.0.1:8000:8000"
+      DB_URL: ${DB_URL}
+      DB_SSL_ROOT_CERT: ${DB_SSL_ROOT_CERT:-}
+      POOL_SIZE: ${POOL_SIZE:-5}
+      MAX_OVERFLOW: ${MAX_OVERFLOW:-5}
+      POOL_TIMEOUT: ${POOL_TIMEOUT:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: "json"
+      IS_PRODUCTION: "true"
+      ALLOWED_ORIGINS: "[]"
+      FORWARDED_ALLOW_IPS: "172.28.0.10"
+      ADMIN_USER_LOGIN: ${ADMIN_USER_LOGIN}
+      ADMIN_USER_PASSWORD_HASH: ${ADMIN_USER_PASSWORD_HASH}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET}
+      ADMIN_SESSION_TTL_SECONDS: ${ADMIN_SESSION_TTL_SECONDS:-3600}
+      ADMIN_SESSION_REFRESH_WINDOW: ${ADMIN_SESSION_REFRESH_WINDOW:-1800}
+      ADMIN_SESSION_MAX_LIFETIME_SECONDS: ${ADMIN_SESSION_MAX_LIFETIME_SECONDS:-86400}
+      OTP_SECRET: ${OTP_SECRET}
+      OTP_SESSION_SECRET: ${OTP_SESSION_SECRET}
+      OTP_TOKEN_TTL: ${OTP_TOKEN_TTL:-180}
+      OTP_MAX_ATTEMPTS_PER_TOKEN: ${OTP_MAX_ATTEMPTS_PER_TOKEN:-5}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_GENERAL_MAX_REQUESTS: ${RATE_LIMIT_GENERAL_MAX_REQUESTS:-60}
+      RATE_LIMIT_GENERAL_WINDOW_SECONDS: ${RATE_LIMIT_GENERAL_WINDOW_SECONDS:-60}
+      RATE_LIMIT_HEALTH_MAX_REQUESTS: ${RATE_LIMIT_HEALTH_MAX_REQUESTS:-1000}
+      RATE_LIMIT_HEALTH_WINDOW_SECONDS: ${RATE_LIMIT_HEALTH_WINDOW_SECONDS:-60}
+      RATE_LIMIT_AUTH_LOGIN_MAX_REQUESTS: ${RATE_LIMIT_AUTH_LOGIN_MAX_REQUESTS:-5}
+      RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS:-900}
+      RATE_LIMIT_AUTH_OTP_MAX_REQUESTS: ${RATE_LIMIT_AUTH_OTP_MAX_REQUESTS:-5}
+      RATE_LIMIT_AUTH_OTP_WINDOW_SECONDS: ${RATE_LIMIT_AUTH_OTP_WINDOW_SECONDS:-300}
+    networks:
+      - web_edge
+    # Mount Supabase prod-ca-2021.crt read-only when enabling DB_SSL_ROOT_CERT=/app/certs/supabase-ca.crt:
+    # volumes:
+    #   - ./certs:/app/certs:ro
     depends_on:
       - fluent-bit
     restart: unless-stopped
@@ -53,7 +90,18 @@ services:
       - ./deploy/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./deploy/parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./deploy/route_hot.lua:/fluent-bit/etc/route_hot.lua:ro
+    networks:
+      - logging_internal
     restart: unless-stopped
+
+networks:
+  web_edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  logging_internal:
+    driver: bridge
 
 volumes:
   caddy_data:

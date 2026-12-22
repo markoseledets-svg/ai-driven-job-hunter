@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 
 import httpx
 import pyotp
@@ -18,7 +19,9 @@ from job_hunter.core.security import (
     verify_login,
     verify_otp,
     verify_token,
+    verify_token_payload,
 )
+from job_hunter.core.store import TTLStore
 from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.web.dependencies import get_admin_auth_service
 
@@ -35,7 +38,11 @@ def _make_auth_service(
     otp_secret: str | None = None,
     ttl_seconds: int = 3600,
     refresh_window_seconds: int = 1800,
+    max_session_lifetime_seconds: int = 86_400,
     otp_token_ttl: int = 180,
+    max_otp_attempts_per_token: int = 5,
+    auth_store: TTLStore | None = None,
+    now_fn: Callable[[], float] = time.time,
 ) -> AdminAuthService:
     return AdminAuthService(
         admin_username="admin",
@@ -47,7 +54,11 @@ def _make_auth_service(
         otp_secret=otp_secret if otp_secret is not None else pyotp.random_base32(),
         ttl_seconds=ttl_seconds,
         refresh_window_seconds=refresh_window_seconds,
+        max_session_lifetime_seconds=max_session_lifetime_seconds,
         otp_token_ttl=otp_token_ttl,
+        max_otp_attempts_per_token=max_otp_attempts_per_token,
+        auth_store=auth_store,
+        now_fn=now_fn,
     )
 
 
@@ -270,11 +281,28 @@ async def test_sliding_refresh_updates_cookie_and_logout_does_not_overwrite(
     client: httpx.AsyncClient,
 ) -> None:
     signing_val = _rand_str("sign")
+    real_verify = verify_token_payload
 
-    def _aged_token(*, token_secret: str, token: str, ttl: int) -> float:
-        return 3000.0
+    def _aged_token(
+        *,
+        token_secret: str,
+        token: str,
+        ttl: int,
+        salt: str = "job-hunter-admin-session",
+        expected_scope: str = "admin",
+    ) -> tuple[float, dict[str, object]] | None:
+        result = real_verify(
+            token_secret=token_secret,
+            token=token,
+            ttl=ttl,
+            salt=salt,
+            expected_scope=expected_scope,
+        )
+        if result is None:
+            return None
+        return 3000.0, result[1]
 
-    monkeypatch.setattr("job_hunter.services.admin_auth_service.verify_token", _aged_token)
+    monkeypatch.setattr("job_hunter.services.admin_auth_service.verify_token_payload", _aged_token)
     service = _make_auth_service(
         _rand_str("pw"),
         session_secret=signing_val,
@@ -282,18 +310,83 @@ async def test_sliding_refresh_updates_cookie_and_logout_does_not_overwrite(
         refresh_window_seconds=1800,
     )
     api_app.dependency_overrides[get_admin_auth_service] = lambda: service
-    client.cookies.set(ADMIN_COOKIE_NAME, generate_token(signing_val))
+    original_cookie = service.issue_session()
+    client.cookies.set(ADMIN_COOKIE_NAME, original_cookie)
 
     me_resp = await client.get("/api/auth/me")
     assert me_resp.status_code == 200
     assert f"{ADMIN_COOKIE_NAME}=" in me_resp.headers.get("set-cookie", "")
+    assert "Max-Age=3600" in me_resp.headers.get("set-cookie", "")
+    refreshed_cookie = me_resp.cookies.get(ADMIN_COOKIE_NAME)
+    assert refreshed_cookie is not None
 
-    # Logout on an aging token must delete the cookie, not refresh it.
+    # Parallel request carrying the previous cookie still succeeds (same sid kept).
+    client.cookies.clear()
+    client.cookies.set(ADMIN_COOKIE_NAME, original_cookie)
+    assert (await client.get("/api/auth/me")).status_code == 200
+
+    # Logout on an aging token must delete the cookie, not refresh it, and revoke server-side.
+    client.cookies.clear()
+    client.cookies.set(ADMIN_COOKIE_NAME, refreshed_cookie)
     logout_resp = await client.post("/api/auth/logout")
     assert logout_resp.status_code == 200
     set_cookies = logout_resp.headers.get_list("set-cookie")
     assert len(set_cookies) == 1
     assert "Max-Age=0" in set_cookies[0] or f'{ADMIN_COOKIE_NAME}=""' in set_cookies[0]
+
+    # Both the previous and refreshed cookies must now be rejected.
+    client.cookies.clear()
+    client.cookies.set(ADMIN_COOKIE_NAME, original_cookie)
+    assert (await client.get("/api/auth/me")).status_code == 401
+    client.cookies.clear()
+    client.cookies.set(ADMIN_COOKIE_NAME, refreshed_cookie)
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_sliding_refresh_skips_cookie_when_revoked_mid_request(
+    monkeypatch: pytest.MonkeyPatch,
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    from fastapi import Request
+
+    from job_hunter.web.dependencies import RequireAdminDep
+
+    signing_val = _rand_str("sign")
+    real_verify = verify_token_payload
+
+    def _aged_token(
+        *,
+        token_secret: str,
+        token: str,
+        ttl: int,
+        salt: str = "job-hunter-admin-session",
+        expected_scope: str = "admin",
+    ) -> tuple[float, dict[str, object]] | None:
+        result = real_verify(
+            token_secret=token_secret,
+            token=token,
+            ttl=ttl,
+            salt=salt,
+            expected_scope=expected_scope,
+        )
+        if result is None:
+            return None
+        return 3000.0, result[1]
+
+    monkeypatch.setattr("job_hunter.services.admin_auth_service.verify_token_payload", _aged_token)
+    service = _make_auth_service(_rand_str("pw"), session_secret=signing_val)
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+
+    @api_app.get("/_test-race-revoke")
+    def _race(request: Request, _: RequireAdminDep) -> dict[str, bool]:
+        service.revoke_session(request.cookies.get(ADMIN_COOKIE_NAME))
+        return {"ok": True}
+
+    client.cookies.set(ADMIN_COOKIE_NAME, service.issue_session())
+    resp = await client.get("/_test-race-revoke")
+    assert resp.status_code == 200
+    assert "set-cookie" not in resp.headers
 
 
 async def test_global_error_handlers_sanitize_validation_and_500_errors(
@@ -345,3 +438,114 @@ async def test_login_with_corrupted_argon2_hash_returns_401(
     )
     assert resp.status_code == 401
     assert resp.json()["error"]["code"] == "unauthorized"
+
+
+async def test_otp_token_is_one_time_use_and_totp_cannot_be_replayed(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    raw_input = _rand_str("pw")
+    totp_val = pyotp.random_base32()
+    fixed_now = float(int(time.time() // 30) * 30 + 5)
+    service = _make_auth_service(
+        raw_input,
+        otp_secret=totp_val,
+        now_fn=lambda: fixed_now,
+    )
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+
+    login_1 = await client.post(
+        "/api/auth/login",
+        json={"admin_username": "admin", "admin_password": raw_input},
+    )
+    assert login_1.status_code == 200
+    first_otp_cookie = client.cookies.get(OTP_COOKIE_NAME)
+    assert first_otp_cookie is not None
+
+    valid_code = pyotp.TOTP(totp_val).at(fixed_now)
+    ok_resp = await client.post("/api/auth/verify-otp", json={"otp": valid_code})
+    assert ok_resp.status_code == 200
+
+    # Replaying the consumed pre-2FA cookie must fail even with the same valid code.
+    client.cookies.set(OTP_COOKIE_NAME, first_otp_cookie)
+    replay_cookie = await client.post("/api/auth/verify-otp", json={"otp": valid_code})
+    assert replay_cookie.status_code == 401
+
+    # Fresh pre-2FA cookie with the same TOTP step must also be rejected (replay guard).
+    login_2 = await client.post(
+        "/api/auth/login",
+        json={"admin_username": "admin", "admin_password": raw_input},
+    )
+    assert login_2.status_code == 200
+    replay_step = await client.post("/api/auth/verify-otp", json={"otp": valid_code})
+    assert replay_step.status_code == 401
+
+
+async def test_otp_token_invalidated_after_max_failed_attempts_across_ips(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    raw_input = _rand_str("pw")
+    totp_val = pyotp.random_base32()
+    fixed_now = float(int(time.time() // 30) * 30 + 5)
+    service = _make_auth_service(
+        raw_input,
+        otp_secret=totp_val,
+        max_otp_attempts_per_token=3,
+        now_fn=lambda: fixed_now,
+    )
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+
+    login_resp = await client.post(
+        "/api/auth/login",
+        json={"admin_username": "admin", "admin_password": raw_input},
+    )
+    assert login_resp.status_code == 200
+    valid_code = pyotp.TOTP(totp_val).at(fixed_now)
+    wrong_code = "000000" if valid_code != "000000" else "999999"
+
+    for _ in range(3):
+        bad = await client.post("/api/auth/verify-otp", json={"otp": wrong_code})
+        assert bad.status_code == 401
+
+    # Even the valid code must fail once the per-token challenge is burned.
+    after_burn = await client.post("/api/auth/verify-otp", json={"otp": valid_code})
+    assert after_burn.status_code == 401
+
+
+async def test_logout_revokes_session_server_side(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    service = _make_auth_service(_rand_str("pw"))
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+    copied_cookie = service.issue_session()
+    client.cookies.set(ADMIN_COOKIE_NAME, copied_cookie)
+
+    assert (await client.get("/api/auth/me")).status_code == 200
+    assert (await client.post("/api/auth/logout")).status_code == 200
+
+    # Replaying the copied cookie after logout must be rejected by server-side revocation.
+    client.cookies.set(ADMIN_COOKIE_NAME, copied_cookie)
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_admin_session_respects_absolute_max_lifetime(
+    api_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    current_time = 10_000.0
+    service = _make_auth_service(
+        _rand_str("pw"),
+        ttl_seconds=3600,
+        max_session_lifetime_seconds=100,
+        now_fn=lambda: current_time,
+    )
+    api_app.dependency_overrides[get_admin_auth_service] = lambda: service
+    client.cookies.set(ADMIN_COOKIE_NAME, service.issue_session())
+
+    assert (await client.get("/api/auth/me")).status_code == 200
+
+    current_time += 100.0
+    expired_resp = await client.get("/api/auth/me")
+    assert expired_resp.status_code == 401

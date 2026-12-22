@@ -47,16 +47,30 @@ def get_service[RepoT, ServiceT](
     return _factory
 
 
-def get_admin_auth_service() -> AdminAuthService:
+def get_auth_store(request: Request) -> TTLStore:
+    store = getattr(request.app.state, "auth_store", None)
+    if not isinstance(store, TTLStore):
+        store = TTLStore(maxsize=1000)
+        request.app.state.auth_store = store
+    return store
+
+
+AuthStoreDep = Annotated[TTLStore, Depends(get_auth_store)]
+
+
+def get_admin_auth_service(auth_store: AuthStoreDep) -> AdminAuthService:
     return AdminAuthService(
         admin_username=settings.admin_user_login,
         admin_password_hash=settings.admin_user_password_hash,
         session_secret=settings.admin_session_secret,
         ttl_seconds=settings.admin_session_ttl_seconds,
         refresh_window_seconds=settings.admin_session_refresh_window,
+        max_session_lifetime_seconds=settings.admin_session_max_lifetime_seconds,
         otp_session_secret=settings.otp_session_secret,
         otp_secret=settings.otp_secret,
         otp_token_ttl=settings.otp_token_ttl,
+        max_otp_attempts_per_token=settings.otp_max_attempts_per_token,
+        auth_store=auth_store,
     )
 
 
@@ -71,6 +85,7 @@ def require_admin(
     refreshed = service.verify_session(admin_session_token)
     if refreshed is not None:
         request.state.refreshed_admin_token = refreshed
+        request.state.refreshed_admin_check = service.is_session_active
 
 
 get_vacancy_service = get_service(VacancyRepository, VacancyService)

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 import job_hunter.db.models  # noqa: F401
 from job_hunter.core.config import settings
 from job_hunter.db.base import Base
+from job_hunter.db.session import build_db_connection
 
 config = context.config
 
@@ -42,10 +43,14 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     """Create an async engine and run migrations."""
-    connectable = create_async_engine(
+    engine_url, connect_args = build_db_connection(
         settings.db_url,
+        ssl_root_cert=settings.db_ssl_root_cert,
+    )
+    connectable = create_async_engine(
+        engine_url,
         poolclass=pool.NullPool,
-        connect_args={"statement_cache_size": 0},
+        connect_args=connect_args,
     )
 
     async with connectable.connect() as connection:

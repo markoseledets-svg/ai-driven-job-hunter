@@ -143,7 +143,7 @@ async def test_request_logging_middleware_assigns_categories_and_levels(
     def _fail() -> dict[str, bool]:
         raise RuntimeError("boom")
 
-    caplog.set_level(logging.DEBUG, logger="job_hunter.web.app")
+    caplog.set_level(logging.DEBUG, logger="job_hunter.web.middleware")
 
     health_resp = await client.get("/health")
     assert health_resp.status_code == 200
@@ -161,7 +161,7 @@ async def test_request_logging_middleware_assigns_categories_and_levels(
     by_path = {
         rec.__dict__["path"]: rec
         for rec in caplog.records
-        if rec.name == "job_hunter.web.app" and "path" in rec.__dict__
+        if rec.name == "job_hunter.web.middleware" and "path" in rec.__dict__
     }
 
     assert by_path["/health"].levelno == logging.DEBUG
@@ -187,7 +187,7 @@ async def test_request_logging_middleware_logs_cancelled_error(
     async def _cancel() -> dict[str, bool]:
         raise asyncio.CancelledError
 
-    caplog.set_level(logging.WARNING, logger="job_hunter.web.app")
+    caplog.set_level(logging.WARNING, logger="job_hunter.web.middleware")
 
     with pytest.raises(asyncio.CancelledError):
         await client.get("/_test-cancel")
@@ -195,7 +195,7 @@ async def test_request_logging_middleware_logs_cancelled_error(
     cancel_records = [
         rec
         for rec in caplog.records
-        if rec.name == "job_hunter.web.app" and rec.getMessage() == "HTTP request cancelled"
+        if rec.name == "job_hunter.web.middleware" and rec.getMessage() == "HTTP request cancelled"
     ]
     assert len(cancel_records) == 1
     assert cancel_records[0].levelno == logging.WARNING
@@ -215,10 +215,12 @@ async def test_security_headers_middleware_adds_headers_and_hsts_in_prod(
     assert dev_resp.headers["referrer-policy"] == "no-referrer"
     assert dev_resp.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
     assert "strict-transport-security" not in dev_resp.headers
+    assert "cache-control" not in dev_resp.headers
 
     monkeypatch.setattr(settings, "is_production", True)
     prod_resp = await client.get("/api/auth/me")
     assert prod_resp.status_code == 401
     assert prod_resp.headers["x-content-type-options"] == "nosniff"
     assert prod_resp.headers["x-frame-options"] == "DENY"
+    assert prod_resp.headers["cache-control"] == "no-store"
     assert prod_resp.headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"

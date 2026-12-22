@@ -94,10 +94,11 @@ def parse_log_file(
                 event.setdefault("level", "INFO")
                 events.append(event)
             else:
+                raw_level = "WARNING" if outcome == "success" else "ERROR"
                 events.append(
                     {
                         "dt": fallback_dt,
-                        "level": "ERROR",
+                        "level": raw_level,
                         "service": "worker",
                         "category": "worker",
                         "logger": "worker.stdout",

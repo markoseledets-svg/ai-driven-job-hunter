@@ -1,7 +1,8 @@
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -26,6 +27,12 @@ class TTLStore:
         self._last_sweep = clock()
         self._data: OrderedDict[str, tuple[Any, float]] = OrderedDict()
         self._lock = threading.RLock()
+
+    @contextmanager
+    def lock(self) -> Generator[None]:
+        """Acquire the re-entrant store lock for multi-step atomic operations."""
+        with self._lock:
+            yield
 
     @staticmethod
     def _validate_ttl(ttl_seconds: float) -> None:

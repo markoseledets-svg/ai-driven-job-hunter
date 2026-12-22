@@ -21,6 +21,24 @@ class RawVacancy(BaseModel):
     partial_data: bool = False
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    @field_validator(
+        "source",
+        "external_id",
+        "canonical_url",
+        "dedup_hash",
+        "title",
+        "company",
+        "location_or_remote",
+        "salary_raw",
+        "description_raw",
+        mode="before",
+    )
+    @classmethod
+    def _strip_nul_bytes(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.replace("\x00", "")
+        return value
+
 
 class VacancySortBy(StrEnum):
     FETCHED_AT = "fetched_at"

@@ -21,5 +21,7 @@ class OtpModel(BaseModel):
     @classmethod
     def _normalize_otp(cls, value: object) -> object:
         if isinstance(value, str):
+            if len(value) > 32:
+                raise ValueError("OTP input is too long")
             return value.strip().replace(" ", "")
         return value

@@ -1,4 +1,8 @@
 function route_hot(tag, timestamp, record)
+    -- Clear any inbound route_hot field so untrusted payloads cannot force hot routing.
+    local had_route_hot = record["route_hot"] ~= nil
+    record["route_hot"] = nil
+
     local level = record["level"]
     if type(level) == "string" then
         level = string.upper(level)
@@ -24,5 +28,5 @@ function route_hot(tag, timestamp, record)
         end
     end
 
-    return 0, timestamp, record
+    return had_route_hot and 1 or 0, timestamp, record
 end

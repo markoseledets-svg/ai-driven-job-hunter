@@ -34,6 +34,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED="1" \
     PYTHONDONTWRITEBYTECODE="1" \
     LOG_FORMAT="json" \
+    IS_PRODUCTION="true" \
     FORWARDED_ALLOW_IPS="127.0.0.1"
 
 USER appuser
