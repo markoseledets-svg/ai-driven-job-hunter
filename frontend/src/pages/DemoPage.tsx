@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { fetchPublicMetrics, MOCK_PUBLIC_DATA } from '../api/demo';
 import { FitCheckWidget } from '../components/FitCheckWidget';
 import { PipelineTelemetry } from '../components/PipelineTelemetry';
-import { ResumeDrawer } from '../components/ResumeDrawer';
 import { TopStatusBar } from '../components/TopStatusBar';
 import type { PublicDataResponse } from '../types/demo';
 
@@ -12,7 +11,6 @@ export function DemoPage() {
   const [isMock, setIsMock] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isResumeOpen, setIsResumeOpen] = useState(false);
 
   const loadMetrics = useCallback(async (signal?: AbortSignal, refresh = false) => {
     if (refresh) {
@@ -55,7 +53,7 @@ export function DemoPage() {
           onRefresh={() => void loadMetrics(undefined, true)}
         />
 
-        <FitCheckWidget onOpenResume={() => setIsResumeOpen(true)} />
+        <FitCheckWidget />
       </main>
 
       <footer className="border-t border-[#E4E4E7] bg-white">
@@ -64,8 +62,6 @@ export function DemoPage() {
           <span>Read-only public telemetry · no internal logs exposed</span>
         </div>
       </footer>
-
-      <ResumeDrawer open={isResumeOpen} onClose={() => setIsResumeOpen(false)} />
     </div>
   );
 }

@@ -28,26 +28,39 @@ export interface PublicMetricsResult {
   isMock: boolean;
 }
 
-export interface FitAnalysisResult {
+export interface PublicFitApiResponse {
+  score: number;
+  verdict: string;
+  matched_skills: string[];
+  gaps: string[];
+  remaining_checks: number;
+  hourly_limit: number;
+  cached: boolean;
+  disclaimer: string;
+}
+
+export interface SampleFitPreview {
   score: number;
   verdict: string;
   matchedSkills: string[];
   gaps: string[];
 }
 
+export interface FitAnalysisResult {
+  score: number;
+  verdict: string;
+  matchedSkills: string[];
+  gaps: string[];
+  remainingChecks: number | null;
+  hourlyLimit: number | null;
+  cached: boolean;
+  isSample: boolean;
+  disclaimer: string;
+}
+
 export interface SampleJob {
   id: string;
   label: string;
   text: string;
-}
-
-export interface PublicResumeProfile {
-  name: string;
-  headline: string;
-  location: string;
-  availability: string;
-  summary: string;
-  coreSkills: string[];
-  experienceHighlights: string[];
-  architectureFocus: string[];
+  preview: SampleFitPreview;
 }
