@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 from uuid6 import uuid7
 
+from job_hunter.db.models import CandidateProfile
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.sources.base import BaseJobSource
 
@@ -11,9 +12,25 @@ from job_hunter.sources.base import BaseJobSource
 class FakeSession:
     def __init__(self) -> None:
         self.committed = False
+        self.commits = 0
+        self.rollbacks = 0
 
     async def commit(self) -> None:
         self.committed = True
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        self.rollbacks += 1
+
+
+class FakeProfileRepo:
+    def __init__(self, profile: CandidateProfile | None) -> None:
+        self.profile = profile
+        self.calls = 0
+
+    async def get_profile(self) -> CandidateProfile | None:
+        self.calls += 1
+        return self.profile
 
 
 class FakeSource(BaseJobSource):

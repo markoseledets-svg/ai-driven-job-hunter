@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 SystemStatus = Literal["operational", "degraded", "idle"]
 
@@ -27,3 +27,20 @@ class PublicDataResponse(BaseModel):
     system_status: SystemStatus
     last_run: PipelineRunData | None = None
     metrics: MetricsData
+
+
+class PublicFitRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    job_description: str = Field(min_length=30, max_length=5000)
+
+
+class PublicFitResponse(BaseModel):
+    score: int = Field(ge=0, le=100)
+    verdict: str
+    matched_skills: list[str]
+    gaps: list[str]
+    remaining_checks: int = Field(ge=0)
+    hourly_limit: int = Field(ge=1)
+    cached: bool = False
+    disclaimer: str

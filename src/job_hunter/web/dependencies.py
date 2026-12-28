@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -7,12 +8,14 @@ import httpx
 from fastapi import Cookie, Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from job_hunter.ai.gemini_client import GeminiScorer
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from job_hunter.core.rate_limit import check_rate_limit, extract_client_ip
 from job_hunter.core.security import ADMIN_COOKIE_NAME
 from job_hunter.core.store import TTLStore
 from job_hunter.db.repo.calibration_repo import CalibrationRepository
+from job_hunter.db.repo.demo_quota_repo import DemoQuotaRepository
 from job_hunter.db.repo.pipeline_repo import PipelineRepository
 from job_hunter.db.repo.profile_repo import ProfileRepository
 from job_hunter.db.repo.vacancy_repo import VacancyRepository
@@ -22,6 +25,7 @@ from job_hunter.services.admin_auth_service import AdminAuthService
 from job_hunter.services.calibration_service import CalibrationService
 from job_hunter.services.pipeline_run_service import PipelineRunService
 from job_hunter.services.profile_service import ProfileService
+from job_hunter.services.public_fit_service import PublicFitService
 from job_hunter.services.public_service import PublicService
 from job_hunter.services.telegram_webhook_service import TelegramWebhookService
 from job_hunter.services.vacancy_service import VacancyService
@@ -140,6 +144,64 @@ def get_public_service(session: DbSessionDep, store: StoreDep) -> PublicService:
 
 
 PublicServiceDep = Annotated[PublicService, Depends(get_public_service)]
+
+
+def build_demo_scorer() -> GeminiScorer:
+    if not settings.demo_ai_enabled:
+        return GeminiScorer(client=None)
+    return GeminiScorer(
+        api_key=settings.api_key,
+        use_vertexai=settings.use_vertexai,
+        gcp_project=settings.gcp_project,
+        gcp_location=settings.gcp_location,
+        model=settings.demo_ai_model or settings.model,
+        thinking_level=settings.demo_ai_thinking_level,
+    )
+
+
+def get_demo_scorer(request: Request) -> GeminiScorer:
+    scorer = getattr(request.app.state, "demo_scorer", None)
+    if not isinstance(scorer, GeminiScorer):
+        scorer = build_demo_scorer()
+        request.app.state.demo_scorer = scorer
+    return scorer
+
+
+def get_demo_fit_semaphore(request: Request) -> asyncio.Semaphore:
+    semaphore = getattr(request.app.state, "demo_fit_semaphore", None)
+    if not isinstance(semaphore, asyncio.Semaphore):
+        semaphore = asyncio.Semaphore(max(1, settings.demo_ai_max_concurrency))
+        request.app.state.demo_fit_semaphore = semaphore
+    return semaphore
+
+
+DemoScorerDep = Annotated[GeminiScorer, Depends(get_demo_scorer)]
+DemoFitSemaphoreDep = Annotated[asyncio.Semaphore, Depends(get_demo_fit_semaphore)]
+
+
+def get_public_fit_service(
+    session: DbSessionDep,
+    store: StoreDep,
+    scorer: DemoScorerDep,
+    semaphore: DemoFitSemaphoreDep,
+) -> PublicFitService:
+    return PublicFitService(
+        profile_repo=ProfileRepository(session),
+        quota_repo=DemoQuotaRepository(session),
+        scorer=scorer,
+        store=store,
+        semaphore=semaphore,
+        enabled=settings.demo_ai_enabled,
+        daily_limit=settings.demo_ai_daily_limit,
+        ip_hourly_limit=settings.demo_ai_ip_hourly_limit,
+        cache_ttl_seconds=float(settings.demo_ai_cache_ttl_seconds),
+        timeout_seconds=settings.demo_ai_timeout_seconds,
+        max_output_tokens=settings.demo_ai_max_output_tokens,
+        ip_rate_limit_enabled=settings.rate_limit_enabled,
+    )
+
+
+PublicFitServiceDep = Annotated[PublicFitService, Depends(get_public_fit_service)]
 
 
 def make_rate_limit_dependency(

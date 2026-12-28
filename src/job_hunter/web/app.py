@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -9,11 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from job_hunter.ai.gemini_client import GeminiScorer
 from job_hunter.core.config import settings
 from job_hunter.core.exceptions import AppError
 from job_hunter.core.logging import bind_request_id, configure_logging
 from job_hunter.core.store import TTLStore
 from job_hunter.db.session import engine
+from job_hunter.web.dependencies import build_demo_scorer
 from job_hunter.web.middleware import (
     BodySizeLimitMiddleware,
     RateLimitMiddleware,
@@ -45,6 +48,10 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.store = TTLStore()
     if not isinstance(getattr(app.state, "auth_store", None), TTLStore):
         app.state.auth_store = TTLStore(maxsize=1000)
+    if not isinstance(getattr(app.state, "demo_scorer", None), GeminiScorer):
+        app.state.demo_scorer = build_demo_scorer()
+    if not isinstance(getattr(app.state, "demo_fit_semaphore", None), asyncio.Semaphore):
+        app.state.demo_fit_semaphore = asyncio.Semaphore(max(1, settings.demo_ai_max_concurrency))
     try:
         yield
     finally:

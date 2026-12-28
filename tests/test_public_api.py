@@ -1,13 +1,23 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from google import genai
+from google.genai.errors import APIError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from uuid6 import uuid7
 
+from job_hunter.ai.gemini_client import GeminiScorer
+from job_hunter.ai.schemas import DemoFitOutput
+from job_hunter.core.config import settings
 from job_hunter.core.store import TTLStore
-from job_hunter.db.models import PipelineRun
+from job_hunter.db.models import CandidateProfile, PipelineRun
+from job_hunter.db.repo.demo_quota_repo import DemoQuotaRepository
+from tests.fakes import FakeGenaiClient, FakeGenaiResponse, FakeUsage
 
 pytestmark = pytest.mark.integration
 
@@ -214,3 +224,151 @@ async def test_public_endpoint_caches_response_until_ttl_expires(
     assert refreshed_resp.json()["metrics"]["total_runs"] == 2
     assert refreshed_resp.json()["metrics"]["total_fetched"] == 30
     assert refreshed_resp.json()["system_status"] == "degraded"
+
+
+async def test_public_analyze_returns_503_when_disabled_or_public_resume_missing(
+    api_app: FastAPI,
+    db_client: httpx.AsyncClient,
+    seed_entities: Callable[..., Awaitable[None]],
+    make_candidate_profile: Callable[..., CandidateProfile],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jd = "Looking for a Python backend developer with FastAPI and PostgreSQL experience."
+    monkeypatch.setattr(settings, "demo_ai_enabled", False)
+    disabled_resp = await db_client.post("/api/public/analyze", json={"job_description": jd})
+    assert disabled_resp.status_code == 503
+
+    fake_ai = FakeGenaiClient(
+        lambda call, contents: FakeGenaiResponse(
+            parsed=DemoFitOutput(score=80, verdict="Should never be called."),
+            usage_metadata=FakeUsage(total_token_count=50),
+        )
+    )
+    api_app.state.demo_scorer = GeminiScorer(client=cast(genai.Client, fake_ai), base_delay=0.0)
+    monkeypatch.setattr(settings, "demo_ai_enabled", True)
+    await seed_entities(make_candidate_profile(public_resume_text=None))
+
+    missing_resume_resp = await db_client.post("/api/public/analyze", json={"job_description": jd})
+    assert missing_resume_resp.status_code == 503
+    assert fake_ai.aio.models.calls == 0
+
+
+async def test_public_analyze_happy_path_caching_and_ip_rate_limit(
+    api_app: FastAPI,
+    db_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
+    make_candidate_profile: Callable[..., CandidateProfile],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_ai = FakeGenaiClient(
+        lambda call, contents: FakeGenaiResponse(
+            parsed=DemoFitOutput(
+                score=88,
+                verdict="Strong Python backend match.",
+                matched_skills=["Python", "FastAPI"],
+                gaps=["Kubernetes"],
+            ),
+            usage_metadata=FakeUsage(total_token_count=180),
+        )
+    )
+    api_app.state.demo_scorer = GeminiScorer(client=cast(genai.Client, fake_ai), base_delay=0.0)
+    monkeypatch.setattr(settings, "demo_ai_enabled", True)
+    monkeypatch.setattr(settings, "demo_ai_daily_limit", 10)
+    monkeypatch.setattr(settings, "demo_ai_ip_hourly_limit", 2)
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    await seed_entities(
+        make_candidate_profile(public_resume_text="Python FastAPI backend engineer profile.")
+    )
+
+    today_utc = datetime.now(UTC).date()
+    jd1 = "Senior Python Backend Engineer using FastAPI, PostgreSQL, and Docker."
+    jd2 = "Middle Python Developer building REST APIs with asyncio and SQLAlchemy."
+    jd3 = "Python Data Platform Engineer working with Airflow and PostgreSQL."
+
+    r1 = await db_client.post("/api/public/analyze", json={"job_description": jd1})
+    assert r1.status_code == 200
+    assert r1.headers["cache-control"] == "no-store"
+    b1 = r1.json()
+    assert b1["score"] == 88
+    assert b1["cached"] is False
+    assert b1["remaining_checks"] == 1
+    assert b1["hourly_limit"] == 2
+    assert b1["disclaimer"]
+    assert fake_ai.aio.models.calls == 1
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 1
+
+    # Duplicate request hits 3-minute cache without consuming IP limit or DB quota.
+    r1_cached = await db_client.post("/api/public/analyze", json={"job_description": jd1})
+    assert r1_cached.status_code == 200
+    assert r1_cached.json()["cached"] is True
+    assert r1_cached.json()["remaining_checks"] == 1
+    assert fake_ai.aio.models.calls == 1
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 1
+
+    r2 = await db_client.post("/api/public/analyze", json={"job_description": jd2})
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is False
+    assert r2.json()["remaining_checks"] == 0
+    assert fake_ai.aio.models.calls == 2
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 2
+
+    r3 = await db_client.post("/api/public/analyze", json={"job_description": jd3})
+    assert r3.status_code == 429
+    assert "retry-after" in r3.headers
+    assert fake_ai.aio.models.calls == 2
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 2
+
+
+async def test_public_analyze_refunds_daily_quota_on_gemini_failure(
+    api_app: FastAPI,
+    db_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    seed_entities: Callable[..., Awaitable[None]],
+    make_candidate_profile: Callable[..., CandidateProfile],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail(call: int, contents: str) -> FakeGenaiResponse:
+        raise APIError(503, {"error": {"message": "Service unavailable"}})
+
+    api_app.state.demo_scorer = GeminiScorer(
+        client=cast(genai.Client, FakeGenaiClient(_fail)),
+        base_delay=0.0,
+    )
+    monkeypatch.setattr(settings, "demo_ai_enabled", True)
+    monkeypatch.setattr(settings, "demo_ai_daily_limit", 5)
+    await seed_entities(
+        make_candidate_profile(public_resume_text="Python FastAPI backend engineer profile.")
+    )
+
+    resp = await db_client.post(
+        "/api/public/analyze",
+        json={"job_description": "Python FastAPI backend engineer role triggering AI failure."},
+    )
+    assert resp.status_code == 503
+    today_utc = datetime.now(UTC).date()
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 0
+
+
+async def test_demo_quota_repo_atomic_under_concurrent_sessions(
+    db_session: AsyncSession,
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    today_utc = datetime.now(UTC).date()
+
+    async def _attempt() -> int | None:
+        async with db_session_factory() as session:
+            result = await DemoQuotaRepository(session).try_consume_daily_slot(
+                usage_date=today_utc,
+                daily_limit=2,
+            )
+            await session.commit()
+            return result
+
+    results = await asyncio.gather(*(_attempt() for _ in range(6)))
+    granted = sorted(r for r in results if r is not None)
+    denied = [r for r in results if r is None]
+
+    assert granted == [1, 2]
+    assert len(denied) == 4
+    assert await DemoQuotaRepository(db_session).get_daily_usage(today_utc) == 2
