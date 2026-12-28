@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -7,7 +8,7 @@ from google.genai import types
 from google.genai.errors import APIError
 
 from job_hunter.ai.gemini_client import GeminiScorer
-from job_hunter.ai.schemas import BatchResponse, VacancyRatingOutput
+from job_hunter.ai.schemas import BatchResponse, DemoFitOutput, VacancyRatingOutput
 from job_hunter.db.models import CalibrationExample, Vacancy
 from tests.fakes import FakeGenaiClient, FakeGenaiResponse, FakeUsage
 
@@ -292,3 +293,192 @@ async def test_score_vacancies_passes_thinking_level_config(
 
     cfg_none = cast(types.GenerateContentConfig, fake_none.aio.models.recorded_configs[0])
     assert cfg_none.thinking_config is None
+
+
+def test_demo_fit_output_normalizes_and_caps_fields() -> None:
+    output = DemoFitOutput(
+        score=82,
+        verdict="  " + "x" * 400 + "  ",
+        matched_skills=[
+            " Python ",
+            "python",
+            "",
+            "FastAPI",
+            "PostgreSQL",
+            "SQLAlchemy",
+            "Docker",
+            "pytest",
+            "GitHub Actions",
+            "asyncio",
+            "Pydantic",
+        ],
+        gaps=["Redis", "redis", "Kubernetes", "Terraform", "Go", "Rust", "GraphQL", "Java"],
+    )
+
+    assert len(output.verdict) == 350
+    assert len(output.matched_skills) == 8
+    assert output.matched_skills[0] == "Python"
+    assert output.matched_skills[1] == "FastAPI"
+    assert len(output.gaps) == 6
+    assert output.gaps[0] == "Redis"
+    assert output.gaps[1] == "Kubernetes"
+
+
+async def test_score_demo_vacancy_parsed_json_fallback_and_config() -> None:
+    def _parsed_handler(call: int, contents: str) -> FakeGenaiResponse:
+        assert "<vacancy>" in contents
+        return FakeGenaiResponse(
+            parsed=DemoFitOutput(
+                score=86,
+                verdict="Strong Python backend match.",
+                matched_skills=["Python", "FastAPI"],
+                gaps=["Kubernetes"],
+            ),
+            usage_metadata=FakeUsage(total_token_count=240),
+        )
+
+    fake_parsed = FakeGenaiClient(_parsed_handler)
+    scorer = GeminiScorer(
+        client=cast(genai.Client, fake_parsed),
+        base_delay=0.0,
+        thinking_level="MINIMAL",
+    )
+    assert scorer.is_configured is True
+
+    res = await scorer.score_demo_vacancy(
+        job_description="Senior Python FastAPI role with Kubernetes.",
+        public_resume_text="Python FastAPI backend engineer.",
+        timeout_seconds=5.0,
+        max_output_tokens=1024,
+    )
+
+    assert res.score == 86
+    assert res.verdict == "Strong Python backend match."
+    assert res.matched_skills == ["Python", "FastAPI"]
+    assert res.gaps == ["Kubernetes"]
+    assert res.total_tokens == 240
+
+    cfg = cast(types.GenerateContentConfig, fake_parsed.aio.models.recorded_configs[0])
+    assert cfg.response_schema is DemoFitOutput
+    assert cfg.max_output_tokens == 1024
+    assert cfg.temperature == 0.1
+    assert cfg.thinking_config is not None
+    assert cfg.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+
+    def _text_handler(call: int, contents: str) -> FakeGenaiResponse:
+        return FakeGenaiResponse(
+            text=DemoFitOutput(
+                score=42,
+                verdict="Partial fit.",
+                matched_skills=["Python"],
+                gaps=["Swift"],
+            ).model_dump_json(),
+            usage_metadata=FakeUsage(total_token_count=190),
+        )
+
+    scorer_text = GeminiScorer(
+        client=cast(genai.Client, FakeGenaiClient(_text_handler)),
+        base_delay=0.0,
+    )
+    res_text = await scorer_text.score_demo_vacancy(
+        job_description="iOS Swift developer with Python scripting.",
+        public_resume_text="Python FastAPI backend engineer.",
+    )
+    assert res_text.score == 42
+    assert res_text.total_tokens == 190
+
+
+async def test_score_demo_vacancy_unconfigured_raises_runtime_error() -> None:
+    scorer = GeminiScorer(client=None, api_key=None)
+    assert scorer.is_configured is False
+
+    with pytest.raises(RuntimeError, match="not configured"):
+        await scorer.score_demo_vacancy(
+            job_description="Python engineer role.",
+            public_resume_text="Python backend profile.",
+        )
+
+
+async def test_score_demo_vacancy_retries_once_on_429_and_not_on_400() -> None:
+    def _retry_handler(call: int, contents: str) -> FakeGenaiResponse:
+        if call == 1:
+            raise APIError(429, {"error": {"message": "Rate limit"}})
+        return FakeGenaiResponse(
+            parsed=DemoFitOutput(score=75, verdict="Good match."),
+            usage_metadata=FakeUsage(total_token_count=100),
+        )
+
+    fake_retry = FakeGenaiClient(_retry_handler)
+    scorer_retry = GeminiScorer(
+        client=cast(genai.Client, fake_retry),
+        max_retries=3,
+        base_delay=0.0,
+    )
+    result = await scorer_retry.score_demo_vacancy(
+        job_description="Python engineer role.",
+        public_resume_text="Python backend profile.",
+    )
+    assert fake_retry.aio.models.calls == 2
+    assert result.score == 75
+
+    def _always_429(call: int, contents: str) -> FakeGenaiResponse:
+        raise APIError(429, {"error": {"message": "Rate limit"}})
+
+    fake_exhausted = FakeGenaiClient(_always_429)
+    scorer_exhausted = GeminiScorer(
+        client=cast(genai.Client, fake_exhausted),
+        max_retries=3,
+        base_delay=0.0,
+    )
+    with pytest.raises(APIError):
+        await scorer_exhausted.score_demo_vacancy(
+            job_description="Python engineer role.",
+            public_resume_text="Python backend profile.",
+        )
+    assert fake_exhausted.aio.models.calls == 2
+
+    def _bad_request(call: int, contents: str) -> FakeGenaiResponse:
+        raise APIError(400, {"error": {"message": "Bad request"}})
+
+    fake_400 = FakeGenaiClient(_bad_request)
+    scorer_400 = GeminiScorer(
+        client=cast(genai.Client, fake_400),
+        max_retries=3,
+        base_delay=0.0,
+    )
+    with pytest.raises(APIError):
+        await scorer_400.score_demo_vacancy(
+            job_description="Python engineer role.",
+            public_resume_text="Python backend profile.",
+        )
+    assert fake_400.aio.models.calls == 1
+
+
+async def test_score_demo_vacancy_enforces_timeout() -> None:
+    class _SlowModels:
+        async def generate_content(
+            self,
+            *,
+            model: str,
+            contents: str,
+            config: object,
+        ) -> FakeGenaiResponse:
+            await asyncio.sleep(0.5)
+            return FakeGenaiResponse(parsed=DemoFitOutput(score=50, verdict="Late."))
+
+    class _SlowAio:
+        models = _SlowModels()
+
+    class _SlowClient:
+        aio = _SlowAio()
+
+    scorer = GeminiScorer(
+        client=cast(genai.Client, _SlowClient()),
+        base_delay=0.0,
+    )
+    with pytest.raises(TimeoutError):
+        await scorer.score_demo_vacancy(
+            job_description="Python engineer role.",
+            public_resume_text="Python backend profile.",
+            timeout_seconds=0.05,
+        )

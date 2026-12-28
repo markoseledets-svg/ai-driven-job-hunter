@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import Sequence
 from itertools import batched
@@ -6,10 +7,22 @@ import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+from pydantic import BaseModel
 from uuid6 import UUID
 
-from job_hunter.ai.prompts import build_batch_user_prompt, build_system_prompt
-from job_hunter.ai.schemas import BatchResponse, ScoredVacancy, ScoringResult
+from job_hunter.ai.prompts import (
+    build_batch_user_prompt,
+    build_demo_system_prompt,
+    build_demo_user_prompt,
+    build_system_prompt,
+)
+from job_hunter.ai.schemas import (
+    BatchResponse,
+    DemoFitOutput,
+    DemoFitResult,
+    ScoredVacancy,
+    ScoringResult,
+)
 from job_hunter.core.retry import DEFAULT_RETRYABLE_STATUS_CODES, async_retry
 from job_hunter.db.models import CalibrationExample, Vacancy
 
@@ -85,34 +98,54 @@ class GeminiScorer:
     def model_name(self) -> str:
         return self._model
 
-    async def _send_to_ai(
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None
+
+    async def _generate_structured[T: BaseModel](
         self,
         client: genai.Client,
+        *,
         sys_prompt: str,
         content: str,
-    ) -> tuple[BatchResponse, int]:
+        response_schema: type[T],
+        max_retries: int,
+        max_output_tokens: int | None = None,
+        timeout_seconds: float | None = None,
+    ) -> tuple[T, int]:
         thinking_config = (
             types.ThinkingConfig(thinking_level=types.ThinkingLevel(self._thinking_level))
             if self._thinking_level
             else None
         )
+        config = types.GenerateContentConfig(
+            system_instruction=sys_prompt,
+            response_mime_type="application/json",
+            response_schema=response_schema,
+            temperature=0.1,
+            max_output_tokens=max_output_tokens,
+            thinking_config=thinking_config,
+        )
 
-        async def _call() -> tuple[BatchResponse, int]:
-            response = await client.aio.models.generate_content(
-                model=self._model,
-                contents=content,
-                config=types.GenerateContentConfig(
-                    system_instruction=sys_prompt,
-                    response_mime_type="application/json",
-                    response_schema=BatchResponse,
-                    temperature=0.1,
-                    thinking_config=thinking_config,
-                ),
-            )
-            if isinstance(response.parsed, BatchResponse):
+        async def _call() -> tuple[T, int]:
+            if timeout_seconds is not None:
+                async with asyncio.timeout(timeout_seconds):
+                    response = await client.aio.models.generate_content(
+                        model=self._model,
+                        contents=content,
+                        config=config,
+                    )
+            else:
+                response = await client.aio.models.generate_content(
+                    model=self._model,
+                    contents=content,
+                    config=config,
+                )
+
+            if isinstance(response.parsed, response_schema):
                 result = response.parsed
             elif response.text:
-                result = BatchResponse.model_validate_json(response.text)
+                result = response_schema.model_validate_json(response.text)
             else:
                 raise ValueError("Gemini returned an empty response")
 
@@ -123,8 +156,38 @@ class GeminiScorer:
         return await async_retry(
             _call,
             is_retryable=_is_retryable_error,
-            max_retries=self._max_retries,
+            max_retries=max_retries,
             base_delay=self._base_delay,
+        )
+
+    async def score_demo_vacancy(
+        self,
+        *,
+        job_description: str,
+        public_resume_text: str,
+        timeout_seconds: float = 15.0,
+        max_output_tokens: int = 1024,
+    ) -> DemoFitResult:
+        if self._client is None:
+            raise RuntimeError("Gemini client is not configured")
+
+        system_prompt = build_demo_system_prompt(public_resume_text)
+        user_prompt = build_demo_user_prompt(job_description)
+        output, tokens_spent = await self._generate_structured(
+            self._client,
+            sys_prompt=system_prompt,
+            content=user_prompt,
+            response_schema=DemoFitOutput,
+            max_retries=2,
+            max_output_tokens=max_output_tokens,
+            timeout_seconds=timeout_seconds,
+        )
+        return DemoFitResult(
+            score=output.score,
+            verdict=output.verdict,
+            matched_skills=output.matched_skills,
+            gaps=output.gaps,
+            total_tokens=tokens_spent,
         )
 
     async def score_vacancies(
@@ -149,8 +212,12 @@ class GeminiScorer:
             batch_prompt = build_batch_user_prompt(batch)
 
             try:
-                batch_response, token_spent = await self._send_to_ai(
-                    self._client, system_prompt, batch_prompt
+                batch_response, token_spent = await self._generate_structured(
+                    self._client,
+                    sys_prompt=system_prompt,
+                    content=batch_prompt,
+                    response_schema=BatchResponse,
+                    max_retries=self._max_retries,
                 )
             except Exception:
                 logger.exception(

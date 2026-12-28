@@ -1,9 +1,9 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from pydantic import BaseModel
 from uuid6 import uuid7
 
-from job_hunter.ai.schemas import BatchResponse
 from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.sources.base import BaseJobSource
 
@@ -44,7 +44,7 @@ class FakeUsage:
 
 @dataclass
 class FakeGenaiResponse:
-    parsed: BatchResponse | None = None
+    parsed: BaseModel | None = None
     text: str | None = None
     usage_metadata: FakeUsage | None = None
 
