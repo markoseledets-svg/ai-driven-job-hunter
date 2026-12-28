@@ -1,12 +1,22 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid6 import UUID
 
-from job_hunter.db.base import BaseIndexModel, BaseTimeStampModel
+from job_hunter.db.base import Base, BaseIndexModel, BaseTimeStampModel
 from job_hunter.db.enums import VacancyStatus
 
 
@@ -14,6 +24,7 @@ class CandidateProfile(BaseIndexModel):
     __tablename__ = "candidate_profile"
 
     resume_text: Mapped[str] = mapped_column(Text, nullable=False)
+    public_resume_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     prefilter_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     min_notify_score: Mapped[int] = mapped_column(Integer, nullable=False, default=75)
     updated_at: Mapped[datetime] = mapped_column(
@@ -95,3 +106,17 @@ class PipelineRun(BaseIndexModel, BaseTimeStampModel):
     error_log: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     vacancies: Mapped[list["Vacancy"]] = relationship(back_populates="pipeline")
+
+
+class DemoUsageQuota(Base):
+    __tablename__ = "daily_usage_quota"
+    __table_args__ = (CheckConstraint("used_count >= 0", name="non_negative_used_count"),)
+
+    usage_date: Mapped[date] = mapped_column(Date, primary_key=True, nullable=False)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

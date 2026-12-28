@@ -197,7 +197,8 @@ async def db_session(
                 await conn.execute(
                     text(
                         "TRUNCATE TABLE "
-                        "vacancy, pipeline_run, calibration_example, candidate_profile "
+                        "vacancy, pipeline_run, calibration_example, candidate_profile, "
+                        "daily_usage_quota "
                         "CASCADE"
                     )
                 )
