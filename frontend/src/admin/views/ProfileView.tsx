@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Loader2, RefreshCw, Save } from 'lucide-react';
 
 import {
@@ -34,11 +34,18 @@ interface ProfileViewProps {
 
 export function ProfileView({ onUnauthorized }: ProfileViewProps) {
   const resumeId = useId();
+  const publicResumeId = useId();
+  const publicResumeHintId = useId();
   const minScoreId = useId();
   const minScoreHintId = useId();
 
+  const resumeRef = useRef<HTMLTextAreaElement>(null);
+  const publicResumeRef = useRef<HTMLTextAreaElement>(null);
+  const minScoreRef = useRef<HTMLInputElement>(null);
+
   const [isNew, setIsNew] = useState(false);
   const [resumeText, setResumeText] = useState('');
+  const [publicResumeText, setPublicResumeText] = useState('');
   const [minNotifyScore, setMinNotifyScore] = useState('75');
   const [prefilter, setPrefilter] = useState<PrefilterConfig>(DEFAULT_PREFILTER);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
@@ -57,6 +64,7 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
         const data = await getProfile(signal);
         setIsNew(false);
         setResumeText(data.resume_text);
+        setPublicResumeText(data.public_resume_text ?? '');
         setMinNotifyScore(String(data.min_notify_score));
         setPrefilter(data.prefilter_config);
         setUpdatedAt(data.updated_at);
@@ -71,6 +79,7 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
         if (err instanceof AdminApiError && err.status === 404) {
           setIsNew(true);
           setResumeText('');
+          setPublicResumeText('');
           setMinNotifyScore('75');
           setPrefilter(DEFAULT_PREFILTER);
           setUpdatedAt(null);
@@ -111,6 +120,23 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
     if (trimmedResume.length < 20) {
       setError('Resume text must be at least 20 characters.');
       setSuccessMessage(null);
+      resumeRef.current?.focus();
+      return;
+    }
+
+    const trimmedPublicResume = publicResumeText.trim();
+    if (trimmedPublicResume.length > 0 && trimmedPublicResume.length < 20) {
+      setError(
+        'Public demo resume must be at least 20 characters, or leave it empty to disable the public demo.',
+      );
+      setSuccessMessage(null);
+      publicResumeRef.current?.focus();
+      return;
+    }
+    if (trimmedPublicResume.length > 10_000) {
+      setError('Public demo resume must be 10,000 characters or fewer.');
+      setSuccessMessage(null);
+      publicResumeRef.current?.focus();
       return;
     }
 
@@ -118,6 +144,7 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
     if (minNotifyScore.trim() === '' || Number.isNaN(parsedScore) || parsedScore < 0 || parsedScore > 100) {
       setError('Minimum notification score must be an integer between 0 and 100.');
       setSuccessMessage(null);
+      minScoreRef.current?.focus();
       return;
     }
 
@@ -127,11 +154,13 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
     try {
       const saved = await upsertProfile({
         resume_text: trimmedResume,
+        public_resume_text: trimmedPublicResume.length > 0 ? trimmedPublicResume : null,
         min_notify_score: Math.round(parsedScore),
         prefilter_config: prefilter,
       });
       setIsNew(false);
       setResumeText(saved.resume_text);
+      setPublicResumeText(saved.public_resume_text ?? '');
       setMinNotifyScore(String(saved.min_notify_score));
       setPrefilter(saved.prefilter_config);
       setUpdatedAt(saved.updated_at);
@@ -216,6 +245,7 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
                 </span>
               </div>
               <textarea
+                ref={resumeRef}
                 id={resumeId}
                 name="resume_text"
                 rows={9}
@@ -232,6 +262,37 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
               />
             </div>
 
+            <div className="space-y-1.5 pt-2 border-t border-[#F4F4F5]">
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor={publicResumeId} className="text-xs font-medium text-[#09090B]">
+                  Public demo resume (optional)
+                </label>
+                <span className="text-[11px] text-[#71717A] tabular-nums" aria-live="off">
+                  {publicResumeText.length.toLocaleString('en-US')} / 10,000
+                </span>
+              </div>
+              <p id={publicResumeHintId} className="text-[11px] text-[#71717A]">
+                Condensed, non-sensitive profile summary used only by the public AI Fit Demo.
+                Leave empty to disable the public demo — your private resume above is never
+                exposed or used as a fallback.
+              </p>
+              <textarea
+                ref={publicResumeRef}
+                id={publicResumeId}
+                name="public_resume_text"
+                rows={6}
+                maxLength={10000}
+                aria-describedby={publicResumeHintId}
+                value={publicResumeText}
+                onChange={(event) => {
+                  setPublicResumeText(event.target.value);
+                  if (successMessage) setSuccessMessage(null);
+                }}
+                placeholder="Paste a short public summary (skills, stack focus, seniority) for the live demo…"
+                className="w-full resize-y rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm leading-relaxed text-[#09090B] placeholder:text-[#A1A1AA] hover:border-[#D4D4D8] focus:border-[#2563EB]"
+              />
+            </div>
+
             <div className="max-w-xs space-y-1">
               <label htmlFor={minScoreId} className="block text-xs font-medium text-[#09090B]">
                 Minimum notify score (0–100)
@@ -240,6 +301,7 @@ export function ProfileView({ onUnauthorized }: ProfileViewProps) {
                 Only scored vacancies at or above this threshold trigger Telegram alerts.
               </p>
               <input
+                ref={minScoreRef}
                 id={minScoreId}
                 type="number"
                 min={0}

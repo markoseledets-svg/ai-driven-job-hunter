@@ -45,6 +45,11 @@ class PayloadTooLargeError(AppError):
         super().__init__(status_code=413, code="payload_too_large", message=message)
 
 
+class ValidationError(AppError):
+    def __init__(self, message: str = "Unprocessable Entity") -> None:
+        super().__init__(status_code=422, code="unprocessable_entity", message=message)
+
+
 class TooManyRequestsError(AppError):
     def __init__(
         self,

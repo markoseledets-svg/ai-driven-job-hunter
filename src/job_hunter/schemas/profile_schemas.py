@@ -46,10 +46,24 @@ def _normalize_str_list(value: object, *, lowercase: bool = False) -> object:
     return normalized
 
 
-def _validate_patch_fields(model: BaseModel, empty_message: str) -> None:
+def _normalize_optional_text(value: object) -> object:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return value
+
+
+def _validate_patch_fields(
+    model: BaseModel,
+    empty_message: str,
+    *,
+    nullable_fields: frozenset[str] = frozenset(),
+) -> None:
     if not model.model_fields_set:
         raise ValueError(empty_message)
     for field_name in model.model_fields_set:
+        if field_name in nullable_fields:
+            continue
         if getattr(model, field_name) is None:
             raise ValueError(f"Field '{field_name}' cannot be null")
 
@@ -125,20 +139,36 @@ class ProfileUpsert(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     resume_text: str = Field(min_length=20, max_length=20_000)
+    public_resume_text: str | None = Field(default=None, min_length=20, max_length=10_000)
     min_notify_score: int = Field(default=75, ge=0, le=100)
     prefilter_config: PrefilterConfig | None = None
+
+    @field_validator("public_resume_text", mode="before")
+    @classmethod
+    def _clean_public_resume_text(cls, value: object) -> object:
+        return _normalize_optional_text(value)
 
 
 class ProfileUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     resume_text: str | None = Field(default=None, min_length=20, max_length=20_000)
+    public_resume_text: str | None = Field(default=None, min_length=20, max_length=10_000)
     min_notify_score: int | None = Field(default=None, ge=0, le=100)
     prefilter_config: PrefilterConfigUpdate | None = None
 
+    @field_validator("public_resume_text", mode="before")
+    @classmethod
+    def _clean_public_resume_text(cls, value: object) -> object:
+        return _normalize_optional_text(value)
+
     @model_validator(mode="after")
     def _validate_non_empty_non_null_patch(self) -> "ProfileUpdate":
-        _validate_patch_fields(self, "At least one field must be provided")
+        _validate_patch_fields(
+            self,
+            "At least one field must be provided",
+            nullable_fields=frozenset({"public_resume_text"}),
+        )
         return self
 
 
@@ -147,6 +177,7 @@ class ProfileResponse(BaseModel):
 
     id: UUID
     resume_text: str
+    public_resume_text: str | None = None
     min_notify_score: int
     prefilter_config: PrefilterConfig
     updated_at: datetime

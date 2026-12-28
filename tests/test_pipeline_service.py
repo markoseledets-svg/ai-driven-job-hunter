@@ -18,7 +18,7 @@ from job_hunter.schemas.vacancy_schemas import RawVacancy
 from job_hunter.services.pipeline_service import PipelineService
 from job_hunter.services.vacancy_service import VacancyService
 from job_hunter.sources.base import BaseJobSource
-from tests.fakes import FakeSession, FakeSource
+from tests.fakes import FakeProfileRepo, FakeSession, FakeSource
 
 
 class _FakePipelineRepo:
@@ -51,14 +51,6 @@ class _FakePipelineRepo:
         run.estimated_tokens = estimated_tokens
         run.error_log = error_log
         return run
-
-
-class _FakeProfileRepo:
-    def __init__(self, profile: CandidateProfile | None) -> None:
-        self._profile = profile
-
-    async def get_profile(self) -> CandidateProfile | None:
-        return self._profile
 
 
 class _FakeCalibrationRepo:
@@ -206,7 +198,7 @@ def _build_service(
         session=cast(AsyncSession, session),
         sources=sources,
         pipeline_repo=cast(PipelineRepository, _FakePipelineRepo()),
-        profile_repo=cast(ProfileRepository, _FakeProfileRepo(profile)),
+        profile_repo=cast(ProfileRepository, FakeProfileRepo(profile)),
         calibration_repo=cast(CalibrationRepository, _FakeCalibrationRepo()),
         vacancy_repo=cast(VacancyRepository, vacancy_repo),
         vacancy_service=VacancyService(cast(VacancyRepository, vacancy_repo)),

@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     max_ai_jobs_per_run: int = 30
     ai_batch_size: int = 8
 
+    # public AI fit demo
+    demo_ai_enabled: bool = False
+    demo_ai_model: str | None = None
+    demo_ai_thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = "MINIMAL"
+    demo_ai_max_output_tokens: int = 1024
+    demo_ai_timeout_seconds: float = 15.0
+    demo_ai_daily_limit: int = 10
+    demo_ai_ip_hourly_limit: int = 2
+    demo_ai_cache_ttl_seconds: int = 180
+    demo_ai_max_concurrency: int = 4
+
     # tg bot
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None

@@ -90,6 +90,7 @@ export type PrefilterConfigUpdate = Partial<PrefilterConfig>;
 export interface ProfileResponse {
   id: string;
   resume_text: string;
+  public_resume_text: string | null;
   min_notify_score: number;
   prefilter_config: PrefilterConfig;
   updated_at: string;
@@ -97,12 +98,14 @@ export interface ProfileResponse {
 
 export interface ProfileUpsertPayload {
   resume_text: string;
+  public_resume_text?: string | null;
   min_notify_score: number;
   prefilter_config?: PrefilterConfig;
 }
 
 export interface ProfileUpdatePayload {
   resume_text?: string;
+  public_resume_text?: string | null;
   min_notify_score?: number;
   prefilter_config?: PrefilterConfigUpdate;
 }

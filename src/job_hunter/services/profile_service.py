@@ -38,12 +38,14 @@ class ProfileService:
         if existing is None:
             profile = self._profile_repo.add(
                 resume_text=profile_data.resume_text,
+                public_resume_text=profile_data.public_resume_text,
                 min_notify_score=profile_data.min_notify_score,
                 prefilter_config=prefilter_dict,
             )
             action = "Created"
         else:
             existing.resume_text = profile_data.resume_text
+            existing.public_resume_text = profile_data.public_resume_text
             existing.min_notify_score = profile_data.min_notify_score
             existing.prefilter_config = prefilter_dict
             existing.updated_at = datetime.now(UTC)

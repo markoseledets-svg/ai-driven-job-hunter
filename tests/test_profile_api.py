@@ -194,3 +194,46 @@ async def test_profile_partial_patch_merges_prefilter_and_works_with_prefilter_s
         resp = await auth_db_client.patch("/api/profile", json=payload)
         assert resp.status_code == 422
         assert resp.json()["error"]["code"] == "validation_error"
+
+
+async def test_profile_public_resume_text_upsert_and_patch_clear(
+    auth_db_client: httpx.AsyncClient,
+) -> None:
+    public_summary = "Public Python backend profile: FastAPI, PostgreSQL, Docker, async APIs."
+    put_resp = await auth_db_client.put(
+        "/api/profile",
+        json={
+            "resume_text": "Private detailed resume with contacts and internal experience.",
+            "public_resume_text": f"  {public_summary}  ",
+        },
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["public_resume_text"] == public_summary
+
+    clear_null = await auth_db_client.patch(
+        "/api/profile",
+        json={"public_resume_text": None},
+    )
+    assert clear_null.status_code == 200
+    assert clear_null.json()["public_resume_text"] is None
+
+    restore = await auth_db_client.patch(
+        "/api/profile",
+        json={"public_resume_text": public_summary},
+    )
+    assert restore.status_code == 200
+    assert restore.json()["public_resume_text"] == public_summary
+
+    clear_blank = await auth_db_client.patch(
+        "/api/profile",
+        json={"public_resume_text": "   "},
+    )
+    assert clear_blank.status_code == 200
+    assert clear_blank.json()["public_resume_text"] is None
+
+    too_short = await auth_db_client.patch(
+        "/api/profile",
+        json={"public_resume_text": "too short"},
+    )
+    assert too_short.status_code == 422
+    assert too_short.json()["error"]["code"] == "validation_error"
