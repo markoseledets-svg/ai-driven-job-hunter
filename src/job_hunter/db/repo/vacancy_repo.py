@@ -190,3 +190,29 @@ class VacancyRepository(BaseRepository[Vacancy]):
         )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_skills_since(
+        self,
+        *,
+        cutoff: datetime,
+        min_score: int | None = None,
+        limit: int = 500,
+    ) -> list[tuple[list[str] | None, list[str] | None]]:
+        predicates: list[ColumnElement[bool]] = [
+            Vacancy.scored_at.is_not(None),
+            Vacancy.scored_at >= cutoff,
+            Vacancy.status.in_(
+                (VacancyStatus.SCORED, VacancyStatus.NOTIFIED, VacancyStatus.APPLIED)
+            ),
+        ]
+        if min_score is not None:
+            predicates.append(Vacancy.ai_score >= min_score)
+
+        stmt = (
+            select(Vacancy.matched_skills, Vacancy.missing_skills)
+            .where(*predicates)
+            .order_by(Vacancy.scored_at.desc(), Vacancy.id.desc())
+            .limit(limit)
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1]) for row in rows]

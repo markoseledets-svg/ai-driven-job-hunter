@@ -1,7 +1,15 @@
 import ssl
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
+from sqlalchemy import text
 from sqlalchemy.engine.url import URL, make_url
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from job_hunter.core.config import settings
 
@@ -67,3 +75,41 @@ async_session_maker = async_sessionmaker(
     engine,
     expire_on_commit=False,
 )
+
+
+def create_readonly_engine_and_session_maker(
+    db_url: str,
+    *,
+    ssl_root_cert: str | None = None,
+    pool_size: int = 2,
+    max_overflow: int = 2,
+    pool_timeout: int = 15,
+) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+    engine_url, connect_args = build_db_connection(
+        db_url,
+        ssl_root_cert=ssl_root_cert,
+    )
+    readonly_engine = create_async_engine(
+        engine_url,
+        echo=False,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=1800,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+    )
+    session_maker = async_sessionmaker(
+        readonly_engine,
+        expire_on_commit=False,
+    )
+    return readonly_engine, session_maker
+
+
+@asynccontextmanager
+async def readonly_session(
+    session_maker: async_sessionmaker[AsyncSession],
+) -> AsyncGenerator[AsyncSession]:
+    async with session_maker() as session, session.begin():
+        await session.execute(text("SET LOCAL TRANSACTION READ ONLY"))
+        yield session
