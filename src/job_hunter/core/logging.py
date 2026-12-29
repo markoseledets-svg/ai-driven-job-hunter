@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Literal
 
-ServiceName = Literal["web", "worker", "app"]
+ServiceName = Literal["web", "worker", "mcp", "app"]
 LogCategory = Literal["auth", "health", "http", "worker", "app"]
 
 _EXTRA_FIELDS = ("method", "path", "status_code", "duration_ms", "client_ip")

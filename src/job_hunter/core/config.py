@@ -94,5 +94,19 @@ class Settings(BaseSettings):
     better_stack_heartbeat_url: str | None = None
     gcs_logs_bucket: str | None = None
 
+    # remote MCP server
+    mcp_enabled: bool = False
+    mcp_db_url: str | None = None
+    mcp_base_url: str | None = None
+    mcp_google_client_id: str | None = None
+    mcp_google_client_secret: str | None = None
+    mcp_allowed_email: str | None = None
+    mcp_jwt_signing_key: str | None = None
+    mcp_oauth_storage_dir: str = "/app/data/mcp_oauth"
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8001
+    mcp_db_pool_size: int = 2
+    mcp_db_max_overflow: int = 2
+
 
 settings = Settings()
