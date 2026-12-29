@@ -20,6 +20,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "itsdangerous>=2.2.0",
     "pyotp>=2.12.5",
+    "fastmcp>=4.2.12",
 ]
 
 [dependency-groups]
