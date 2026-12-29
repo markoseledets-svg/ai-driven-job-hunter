@@ -40,3 +40,20 @@
 		file_server
 	}
 }
+
+{$MCP_SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
+	request_body {
+		max_size 256KB
+	}
+
+	reverse_proxy mcp:8001
+}
