@@ -30,6 +30,10 @@ COPY --from=builder --chown=appuser:appgroup /app/.venv /app/.venv
 COPY --chown=appuser:appgroup alembic.ini ./
 COPY --chown=appuser:appgroup alembic/ ./alembic/
 
+RUN mkdir -p /app/data/mcp_oauth && \
+    chown -R appuser:appgroup /app/data && \
+    chmod 700 /app/data/mcp_oauth
+
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED="1" \
     PYTHONDONTWRITEBYTECODE="1" \

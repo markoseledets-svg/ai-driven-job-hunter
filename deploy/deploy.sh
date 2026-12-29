@@ -52,15 +52,18 @@ docker compose --project-directory "${APP_DIR}" -f "${COMPOSE_FILE}" run --rm --
 echo "[4/5] Starting updated stack..."
 docker compose --project-directory "${APP_DIR}" -f "${COMPOSE_FILE}" up -d --remove-orphans
 
-echo "[5/5] Waiting for web and caddy healthcheck..."
+echo "[5/5] Waiting for web, mcp, and caddy healthcheck..."
 healthy=false
 web_status="missing"
+mcp_status="missing"
 caddy_running="false"
 for _ in $(seq 1 30); do
   web_status="$(docker inspect --format '{{.State.Health.Status}}' job-hunter-web 2>/dev/null || echo "missing")"
+  mcp_status="$(docker inspect --format '{{.State.Health.Status}}' job-hunter-mcp 2>/dev/null || echo "missing")"
   caddy_running="$(docker inspect --format '{{.State.Running}}' job-hunter-caddy 2>/dev/null || echo "false")"
-  if [[ "${web_status}" == "healthy" && "${caddy_running}" == "true" ]]; then
-    if docker exec job-hunter-web python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" >/dev/null 2>&1; then
+  if [[ "${web_status}" == "healthy" && "${mcp_status}" == "healthy" && "${caddy_running}" == "true" ]]; then
+    if docker exec job-hunter-web python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" >/dev/null 2>&1 \
+      && docker exec job-hunter-mcp python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)" >/dev/null 2>&1; then
       healthy=true
       break
     fi
@@ -69,8 +72,8 @@ for _ in $(seq 1 30); do
 done
 
 if [[ "${healthy}" != "true" ]]; then
-  echo "ERROR: Healthcheck failed after waiting 60s (web_status=${web_status}, caddy_running=${caddy_running}). Recent logs:" >&2
-  docker compose --project-directory "${APP_DIR}" -f "${COMPOSE_FILE}" logs --tail=50 web caddy >&2 || true
+  echo "ERROR: Healthcheck failed after waiting 60s (web_status=${web_status}, mcp_status=${mcp_status}, caddy_running=${caddy_running}). Recent logs:" >&2
+  docker compose --project-directory "${APP_DIR}" -f "${COMPOSE_FILE}" logs --tail=50 web mcp caddy >&2 || true
   exit 1
 fi
 
