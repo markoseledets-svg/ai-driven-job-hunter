@@ -104,6 +104,8 @@ services:
     command: ["python", "-m", "job_hunter.mcp", "--transport", "http"]
     # Isolated allowlist: only read-only MCP DB credentials and Google OAuth settings.
     environment:
+      # Settings/session.py require DB_URL at import time; reuse the read-only URL so write creds never enter mcp.
+      DB_URL: ${MCP_DB_URL}
       MCP_ENABLED: ${MCP_ENABLED:-false}
       MCP_DB_URL: ${MCP_DB_URL}
       DB_SSL_ROOT_CERT: ${DB_SSL_ROOT_CERT:-}
